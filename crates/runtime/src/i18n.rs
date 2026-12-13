@@ -8,12 +8,19 @@ use crate::language::{
    Language,
 };
 
+mod russian;
+
 /// `english` in the language the settings use.
 #[must_use]
 pub fn t(english: &'static str) -> &'static str {
-   match language::language() {
+   translate(language::language(), english)
+}
+
+fn translate(language: Language, english: &'static str) -> &'static str {
+   match language {
       Language::English => english,
       Language::Spanish => spanish(english).unwrap_or(english),
+      Language::Russian => russian::russian(english).unwrap_or(english),
    }
 }
 
@@ -21,7 +28,10 @@ pub fn t(english: &'static str) -> &'static str {
 /// filled from `args` in order.
 #[must_use]
 pub fn args(english: &'static str, args: &[&str]) -> String {
-   let template = t(english);
+   fill(t(english), args)
+}
+
+fn fill(template: &str, args: &[&str]) -> String {
    let mut text = String::with_capacity(template.len() + 24);
    let mut rest = template;
    for arg in args {
@@ -34,6 +44,53 @@ pub fn args(english: &'static str, args: &[&str]) -> String {
    }
    text.push_str(rest);
    text
+}
+
+/// How many plugins a repository lists.
+#[must_use]
+pub fn plugin_count(count: usize) -> String {
+   plugins(language::language(), count)
+}
+
+fn plugins(language: Language, count: usize) -> String {
+   let suffix = match language {
+      Language::Russian => russian_form(count, "", "а", "ов"),
+      Language::English | Language::Spanish if count == 1 => "",
+      Language::English | Language::Spanish => "s",
+   };
+   fill(translate(language, "{} plugin{}"), &[&count.to_string(), suffix])
+}
+
+/// The header's warning for features missing on this Discord build.
+#[must_use]
+pub fn patches_off(count: usize) -> String {
+   let language = language::language();
+   let noun = match language {
+      Language::Russian => russian_form(count, "патч", "патча", "патчей"),
+      Language::English | Language::Spanish => {
+         translate(language, if count == 1 { "patch" } else { "patches" })
+      },
+   };
+   fill(
+      translate(language, "{} {} off on this Discord build"),
+      &[&count.to_string(), noun],
+   )
+}
+
+const fn russian_form(
+   count: usize,
+   one: &'static str,
+   few: &'static str,
+   many: &'static str,
+) -> &'static str {
+   if matches!(count % 100, 11..=14) {
+      return many;
+   }
+   match count % 10 {
+      1 => one,
+      2..=4 => few,
+      _ => many,
+   }
 }
 
 /// The Spanish table: English string, then the same text with the same `{}`
@@ -245,6 +302,14 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Sunbird {} is available — restart Sunbird to update." =>
          "Sunbird {} está disponible. Reinicia Sunbird para actualizarlo.",
       "Check for Updates" => "Buscar actualizaciones",
+      "Development build: loader updates are off" =>
+         "Compilación de desarrollo: las actualizaciones del cargador están desactivadas",
+      "Development build ({}): loader updates are off" =>
+         "Compilación de desarrollo ({}): las actualizaciones del cargador están desactivadas",
+      "Sunbird {} is up to date." => "Sunbird {} está actualizado.",
+      "Sunbird is up to date" => "Sunbird está actualizado",
+      "{}. Plugins are up to date." => "{}. Los complementos están actualizados.",
+      "Plugins are up to date" => "Los complementos están actualizados",
       "Sunbird {} is up to date (build {})." =>
          "Sunbird {} está actualizado (compilación {}).",
       "{}. Sunbird {} (build {})." => "{}. Sunbird {} (compilación {}).",
@@ -694,4 +759,44 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Nothing logged yet" => "Aún no hay nada registrado",
       _ => return None,
    })
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      Language,
+      plugins,
+      translate,
+   };
+
+   #[test]
+   fn a_missing_translation_keeps_the_english_text() {
+      for language in [Language::English, Language::Spanish, Language::Russian] {
+         assert_eq!(translate(language, "Unlisted {}"), "Unlisted {}");
+      }
+      assert_eq!(translate(Language::Russian, "Language"), "Язык");
+   }
+
+   #[test]
+   fn repository_counts_follow_the_selected_language() {
+      assert_eq!(plugins(Language::English, 1), "1 plugin");
+      assert_eq!(plugins(Language::English, 2), "2 plugins");
+      assert_eq!(plugins(Language::Spanish, 1), "1 complemento");
+      assert_eq!(plugins(Language::Spanish, 2), "2 complementos");
+      for (count, noun) in [
+         (0, "плагинов"),
+         (1, "плагин"),
+         (2, "плагина"),
+         (4, "плагина"),
+         (5, "плагинов"),
+         (11, "плагинов"),
+         (14, "плагинов"),
+         (21, "плагин"),
+         (22, "плагина"),
+         (111, "плагинов"),
+         (114, "плагинов"),
+      ] {
+         assert_eq!(plugins(Language::Russian, count), format!("{count} {noun}"));
+      }
+   }
 }

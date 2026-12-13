@@ -7,10 +7,7 @@ use std::sync::{
 
 use phoenix_runtime::{
    i18n,
-   language::{
-      self,
-      Language,
-   },
+   language,
    update::{
       self,
       Channel,
@@ -54,38 +51,18 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv, ui: &UiState) -> RawDiv 
 /// The language Sunbird's own settings draw in, or Discord's.
 fn language_card(b: &Builder, ui: &UiState) -> RawDiv {
    let chosen = language::choice();
-   let names = [
-      i18n::t("Follow Discord"),
-      Language::English.label(),
-      Language::Spanish.label(),
-   ];
-   let chosen_at = match chosen {
-      None => 0,
-      Some(Language::English) => 1,
-      Some(Language::Spanish) => 2,
-   };
-   let labels: Vec<(&str, bool)> = names
+   let options: Vec<_> = language::options().collect();
+   let labels: Vec<_> = options
       .iter()
-      .enumerate()
-      .map(|(at, &name)| (name, at == chosen_at))
+      .map(|&(language, name)| (name, language == chosen))
       .collect();
-   let (picker, menu) = b.dropdown(
-      names[chosen_at],
-      ui.language_open,
-      &labels,
-      false,
-      |div, at| {
-         let action = at.map_or(Action::ToggleLanguageMenu, |at| {
-            let language = match at {
-               0 => None,
-               1 => Some(Language::English),
-               _ => Some(Language::Spanish),
-            };
-            Action::SetLanguage(language)
-         });
-         b.clickable(div, action)
-      },
-   );
+   let current = chosen.map_or_else(|| i18n::t("Follow Discord"), language::Language::label);
+   let (picker, menu) = b.dropdown(current, ui.language_open, &labels, false, |div, at| {
+      let action = at
+         .and_then(|at| options.get(at))
+         .map_or(Action::ToggleLanguageMenu, |&(choice, _)| Action::SetLanguage(choice));
+      b.clickable(div, action)
+   });
    let mut card = b.card(12.0, 16.0, 8.0, 0.20);
    card = b.push_div(
       card,

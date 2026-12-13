@@ -137,15 +137,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let mut shown = false;
    let failed = crate::health::snapshot().feature_failures().len();
    if failed > 0 {
-      let plural = if failed == 1 {
-         i18n::t("patch")
-      } else {
-         i18n::t("patches")
-      };
-      let label = i18n::args(
-         "{} {} off on this Discord build",
-         &[&failed.to_string(), plural],
-      );
+      let label = i18n::patches_off(failed);
       if let Some(chip) = b.chip(&label, b.theme.danger, 0.16) {
          chips = b.push_div(chips, chip);
          shown = true;

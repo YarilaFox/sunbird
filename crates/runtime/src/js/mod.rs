@@ -271,7 +271,7 @@ struct Choices<'a> {
    staff:        bool,
    #[serde(default)]
    remote_shell: bool,
-   /// `None` follows Discord's language; `"en"` and `"es"` are the UI's own.
+   /// The selected UI language code, or `None` to follow Discord's language.
    #[serde(default)]
    language:     Option<String>,
 }

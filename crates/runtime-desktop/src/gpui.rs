@@ -27,6 +27,7 @@ use std::{
 
 use phoenix_runtime::{
    i18n,
+   language,
    update::{
       self,
       Listed,
@@ -525,6 +526,7 @@ impl Tab {
 
    pub(crate) fn title(self) -> &'static str {
       match self {
+         Self::General if language::language() == language::Language::Russian => "Основные",
          Self::General => "Sunbird",
          Self::Plugins => i18n::t("Plugins"),
          Self::Themes => i18n::t("Themes"),

@@ -2210,6 +2210,9 @@ mod tests {
          0x62, 0x09, 0x0A, 0x07, 0x0A, 0x05, b'e', b's', b'-', b'E', b'S',
       ];
       assert_eq!(settings_locale(&proto), Some("es-ES"));
+      let mut updated = proto.to_vec();
+      updated.extend_from_slice(b"\x62\x09\x0a\x07\x0a\x05ru-RU");
+      assert_eq!(settings_locale(&updated), Some("ru-RU"));
       assert_eq!(settings_locale(&proto[..8]), None);
       assert_eq!(settings_locale(&[0x0A, 0x00]), None);
    }

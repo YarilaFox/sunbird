@@ -223,18 +223,7 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
          Fetch::Unfetched | Fetch::Loading => {
             (phoenix_runtime::i18n::t("Loading...").to_owned(), b.theme.muted)
          },
-         Fetch::Loaded(items) => {
-            (
-               phoenix_runtime::i18n::args(
-                  "{} plugin{}",
-                  &[
-                     &items.len().to_string(),
-                     if items.len() == 1 { "" } else { "s" },
-                  ],
-               ),
-               b.theme.muted,
-            )
-         },
+         Fetch::Loaded(items) => (phoenix_runtime::i18n::plugin_count(items.len()), b.theme.muted),
          Fetch::Failed(err) => (
             phoenix_runtime::i18n::args("Could not load: {}", &[err]),
             b.theme.danger,

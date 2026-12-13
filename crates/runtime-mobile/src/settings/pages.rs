@@ -3,7 +3,7 @@
 use phoenix_runtime::{
    PluginInfo,
    i18n,
-   language::Language,
+   language,
    update::Catalog,
 };
 use phoenix_ui_mobile::{
@@ -145,24 +145,10 @@ pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
 
 /// The language Sunbird's own settings draw in, or the phone's.
 fn language_section() -> Tree {
-   let chosen = phoenix_runtime::language::choice();
-   let rows = vec![
-      select_row(
-         i18n::t("Follow Discord"),
-         chosen.is_none(),
-         Press::SetLanguage(None),
-      ),
-      select_row(
-         Language::English.label(),
-         chosen == Some(Language::English),
-         Press::SetLanguage(Some(Language::English)),
-      ),
-      select_row(
-         Language::Spanish.label(),
-         chosen == Some(Language::Spanish),
-         Press::SetLanguage(Some(Language::Spanish)),
-      ),
-   ];
+   let chosen = language::choice();
+   let rows = language::options()
+      .map(|(language, name)| select_row(name, chosen == language, Press::SetLanguage(language)))
+      .collect();
    section(i18n::t("Language"), rows)
 }
 

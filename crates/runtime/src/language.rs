@@ -11,15 +11,19 @@ use std::sync::atomic::{
 pub enum Language {
    English,
    Spanish,
+   Russian,
 }
 
 impl Language {
+   const ALL: [Self; 3] = [Self::English, Self::Spanish, Self::Russian];
+
    /// The language's own name, for the picker.
    #[must_use]
    pub const fn label(self) -> &'static str {
       match self {
          Self::English => "English",
          Self::Spanish => "Español",
+         Self::Russian => "Русский",
       }
    }
 
@@ -28,6 +32,7 @@ impl Language {
       match self {
          Self::English => "en",
          Self::Spanish => "es",
+         Self::Russian => "ru",
       }
    }
 
@@ -36,31 +41,36 @@ impl Language {
       match self {
          Self::English => 1,
          Self::Spanish => 2,
+         Self::Russian => 3,
       }
    }
 
-   const fn from_signal(signal: u8) -> Self {
-      if signal == Self::Spanish.signal() {
-         Self::Spanish
-      } else {
-         Self::English
-      }
+   fn from_signal(signal: u8) -> Self {
+      Self::ALL
+         .into_iter()
+         .find(|language| language.signal() == signal)
+         .unwrap_or(Self::English)
    }
 
    /// The language a locale names, by its first subtag: `es-ES`, `es_419` and
    /// `es` are all Spanish.
    #[must_use]
    pub fn from_locale(locale: &str) -> Self {
-      if locale
-         .split(['-', '_'])
-         .next()
-         .is_some_and(|language| language.eq_ignore_ascii_case("es"))
-      {
-         Self::Spanish
-      } else {
-         Self::English
-      }
+      let code = locale.split(['-', '_']).next().unwrap_or_default();
+      Self::ALL
+         .into_iter()
+         .find(|language| code.eq_ignore_ascii_case(language.code()))
+         .unwrap_or(Self::English)
    }
+}
+
+/// The same picker order and native language names on desktop and mobile.
+pub fn options() -> impl Iterator<Item = (Option<Language>, &'static str)> {
+   std::iter::once((None, crate::i18n::t("Follow Discord"))).chain(
+      Language::ALL
+         .into_iter()
+         .map(|language| (Some(language), language.label())),
+   )
 }
 
 /// The user's pick: `0` follows Discord, then each [`Language`]'s signal.
@@ -167,12 +177,14 @@ pub fn saved() -> Option<&'static str> {
 /// Applies the pick `plugins.json` holds, before the first settings draw.
 /// A code this build does not ship (an older or newer file) follows Discord.
 pub(crate) fn load(saved: Option<&str>) {
-   let choice = match saved {
-      Some(code) if code == Language::English.code() => Language::English.signal(),
-      Some(code) if code == Language::Spanish.code() => Language::Spanish.signal(),
-      _ => 0,
-   };
-   CHOICE.store(choice, Ordering::Release);
+   CHOICE.store(saved_signal(saved), Ordering::Release);
+}
+
+fn saved_signal(saved: Option<&str>) -> u8 {
+   Language::ALL
+      .into_iter()
+      .find(|language| Some(language.code()) == saved)
+      .map_or(0, Language::signal)
 }
 
 #[cfg(test)]
@@ -184,8 +196,29 @@ mod tests {
       assert_eq!(Language::from_locale("es-ES"), Language::Spanish);
       assert_eq!(Language::from_locale("es"), Language::Spanish);
       assert_eq!(Language::from_locale("ES_es"), Language::Spanish);
+      assert_eq!(Language::from_locale("ru"), Language::Russian);
+      assert_eq!(Language::from_locale("ru-RU"), Language::Russian);
+      assert_eq!(Language::from_locale("RU_kz"), Language::Russian);
+      assert_eq!(Language::from_locale("en-RU"), Language::English);
+      assert_eq!(Language::from_locale("rus"), Language::English);
       assert_eq!(Language::from_locale("en-US"), Language::English);
       assert_eq!(Language::from_locale("fr"), Language::English);
       assert_eq!(Language::from_locale(""), Language::English);
+   }
+
+   #[test]
+   fn picker_choices_round_trip_and_unknown_codes_follow_discord() {
+      let options: Vec<_> = super::options().collect();
+      assert_eq!(options[0].0, None);
+      assert_eq!(options[3], (Some(Language::Russian), "Русский"));
+      for language in Language::ALL {
+         let signal = super::saved_signal(Some(language.code()));
+         assert_ne!(signal, 0);
+         assert_eq!(Language::from_signal(signal), language);
+      }
+      assert_eq!(super::saved_signal(None), 0);
+      assert_eq!(super::saved_signal(Some("fr")), 0);
+      assert_eq!(super::saved_signal(Some("ru-RU")), 0);
+      assert_eq!(Language::from_signal(u8::MAX), Language::English);
    }
 }
