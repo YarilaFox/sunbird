@@ -364,6 +364,9 @@ pub struct DiscordLoader {
    pub release: String,
    /// Its loader version, what [`VERSION`] reads in it.
    pub version: String,
+   /// Its loader's CRC-32 for each `distros` key it serves. A platform
+   /// missing here still pins the build, so its newest loader runs on it.
+   pub crcs:    BTreeMap<String, u32>,
 }
 
 impl Site {
@@ -374,6 +377,35 @@ impl Site {
          serde_json::from_slice(&body).map_err(|err| format!("version.json: {err}"))?;
       site.registry = crate::plugin_registry::fetch();
       Ok(site)
+   }
+
+   /// The CRC-32 of the site's copy of plugin `name` when it should replace
+   /// the installed one, which declares `version` and whose code has CRC-32
+   /// `running`, and whether the site's copy is a component.
+   fn update_for(
+      &self,
+      name: &str,
+      version: Option<&str>,
+      running: Option<u32>,
+      wasm: bool,
+   ) -> Option<(u32, bool)> {
+      let component = self.wasm_plugins.get(name);
+      // A site that lists only the JS build predates the component, so a
+      // component never goes back to it.
+      if component.is_none() && wasm {
+         return None;
+      }
+      let &crc = component.or_else(|| self.plugins.get(name))?;
+      if running.is_none_or(|running| running == crc) {
+         return None;
+      }
+      if let Some(listed) = self.plugin_versions.get(name)
+         && let Some(running) = version
+         && newer_version(listed, running) == Some(false)
+      {
+         return None;
+      }
+      Some((crc, component.is_some()))
    }
 
    pub(crate) fn selected(&self, name: &str) -> Result<crate::Code, String> {
@@ -675,7 +707,13 @@ fn query() -> Result<Option<Update>, String> {
    let site = Site::fetch()?;
    let kept = crate::platform()
       .and_then(<dyn crate::Platform>::discord_build)
-      .and_then(|build| site.discord_loaders.get(&build).cloned());
+      .and_then(|running| {
+         site
+            .discord_loaders
+            .get(&running.build)
+            .filter(|loader| loader.crcs.contains_key(running.distro))
+            .cloned()
+      });
    // On a Discord build the site's newest loader no longer runs on, the
    // launcher keeps the loader it lists for it, and the site's plugins are
    // the newest loader's.
@@ -684,8 +722,8 @@ fn query() -> Result<Option<Update>, String> {
    // A development build is never offered the site's loader, but the site's
    // plugins may need it, so each changed one is checked for what it declares.
    let screen = updates.development() && wanted(&site.loader, VERSION, channel);
-   let loader =
-      (kept.is_none() && offered(&site.loader, VERSION, channel, &updates)).then_some(site.loader);
+   let loader = (kept.is_none() && offered(&site.loader, VERSION, channel, &updates))
+      .then(|| site.loader.clone());
    // Plugins come along with an in-app loader update, so one tap brings both.
    // Elsewhere the site's plugins would run on this older loader, so they wait
    // for the new one.
@@ -707,7 +745,7 @@ fn query() -> Result<Option<Update>, String> {
    let sources = crate::repos::sources();
    let mut from_repos = Vec::new();
    let mut origins = BTreeMap::new();
-   for plugin in running {
+   for plugin in running.into_iter().filter(|plugin| plugin.state.supported()) {
       if let Some(repo) = sources.get(&plugin.name) {
          from_repos.push((plugin.name, repo.clone()));
          continue;
@@ -727,28 +765,18 @@ fn query() -> Result<Option<Update>, String> {
       if site.registry.names.contains(&plugin.name) {
          continue;
       }
-      let component = site.wasm_plugins.get(&plugin.name);
-      // A site that lists only the JS build predates the component, so a
-      // running component never goes back to it.
-      if component.is_none() && crate::runs_wasm(&plugin.name) {
-         continue;
-      }
-      let Some(&crc) = component.or_else(|| site.plugins.get(&plugin.name)) else {
+      let Some((crc, component)) = site.update_for(
+         &plugin.name,
+         plugin.header.version.as_deref(),
+         crate::code_crc(&plugin.name),
+         crate::runs_wasm(&plugin.name),
+      ) else {
          continue;
       };
-      if crate::code_crc(&plugin.name).is_none_or(|running| running == crc) {
+      if screen && needs_newer_loader(&plugin.name, component, crc) {
          continue;
       }
-      if let Some(listed) = site.plugin_versions.get(&plugin.name)
-         && let Some(running) = plugin.header.version.as_deref()
-         && newer_version(listed, running) == Some(false)
-      {
-         continue;
-      }
-      if screen && needs_newer_loader(&plugin.name, component.is_some(), crc) {
-         continue;
-      }
-      if component.is_some() {
+      if component {
          wasm.insert(plugin.name.clone());
       }
       plugin_crcs.insert(plugin.name.clone(), crc);
@@ -1466,6 +1494,7 @@ mod tests {
          Some(&DiscordLoader {
             release: "v0.7.1".to_owned(),
             version: "2026.12.06.1934-bb475f2".to_owned(),
+            crcs:    BTreeMap::from([("linux-x86_64".to_owned(), 159_649_505)]),
          })
       );
       assert_eq!(site.discord_loaders.get("2.0.100825"), None);
@@ -1570,6 +1599,42 @@ mod tests {
       assert_eq!(site.launcher_crcs.get("sunbird-linux.sh"), Some(&42));
       let old = serde_json::from_str::<Site>(r#"{"loader": "1", "plugins": {}}"#).unwrap();
       assert!(old.launcher_crcs.is_empty() && old.loader_crcs.is_empty());
+   }
+
+   #[test]
+   fn updates_plugins_whose_listed_copy_differs_and_is_newer() {
+      let site: Site = serde_json::from_str(
+         r#"{
+            "loader": "1",
+            "plugins": { "js-only": 7 },
+            "wasm_plugins": { "member-count": 2 },
+            "plugin_versions": { "member-count": "1.1.0" }
+         }"#,
+      )
+      .unwrap();
+      // A component this loader refused to run, as the wasm host lists it.
+      assert_eq!(
+         site.update_for("member-count", Some("1.0.0"), Some(1), true),
+         Some((2, true))
+      );
+      assert_eq!(
+         site.update_for("member-count", Some("1.0.0"), Some(2), true),
+         None
+      );
+      assert_eq!(
+         site.update_for("member-count", Some("1.1.0"), Some(1), true),
+         None
+      );
+      assert_eq!(
+         site.update_for("member-count", Some("1.0.0"), None, true),
+         None
+      );
+      assert_eq!(site.update_for("js-only", None, Some(1), true), None);
+      assert_eq!(
+         site.update_for("js-only", None, Some(1), false),
+         Some((7, false))
+      );
+      assert_eq!(site.update_for("unlisted", None, Some(1), true), None);
    }
 
    #[test]

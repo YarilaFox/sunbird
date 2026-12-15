@@ -212,11 +212,10 @@ impl Api {
       if method == Method::Get && path.starts_with("/users/@me/guilds?with_counts=true") {
          return Some(Self::ServerCounts);
       }
-      if (method, &parts[..]) == (Method::Get, &["auth", "sessions"]) {
-         return Some(Self::Sessions);
-      }
-      if (method, &parts[..]) == (Method::Get, &["users", "@me", "settings-proto", "2"]) {
-         return Some(Self::FavoriteGifs);
+      match (method, &parts[..]) {
+         (Method::Get, ["auth", "sessions"]) => return Some(Self::Sessions),
+         (Method::Get, ["users", "@me", "settings-proto", "2"]) => return Some(Self::FavoriteGifs),
+         _ => {},
       }
       if let (Method::Get, ["users", user, rest]) = (method, &parts[..])
          && rest.split('?').next() == Some("profile")
@@ -248,6 +247,19 @@ impl Api {
          server,
          channel: channel.parse().ok()?,
       })
+   }
+
+   /// Whether this changes the account's settings or what it has read, which
+   /// plugins change through the client's own functions.
+   fn bypasses(&self) -> bool {
+      let Self::Other { method, path } = self else {
+         return false;
+      };
+
+      *method != Method::Get
+         && (path.starts_with("/users/@me/settings")
+            || path.starts_with("/read-states/")
+            || path.ends_with("/ack"))
    }
 
    /// What Discord sends back with a 200 to this, empty for most.
@@ -560,6 +572,25 @@ impl Change {
       let data = data.expect("a change's fields are strings, numbers and bools");
       format!(r#"{{"t":"{event}","d":{data}}}"#)
    }
+}
+
+/// A call's `CALL_CREATE` or `CALL_UPDATE`, the second of which names nobody
+/// in it.
+#[derive(Serialize, Deserialize)]
+struct Call {
+   #[serde(rename = "channel_id")]
+   channel:      String,
+   ringing:      Vec<String>,
+   #[serde(default, skip_serializing_if = "Vec::is_empty")]
+   voice_states: Vec<Caller>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Caller {
+   #[serde(rename = "user_id")]
+   user:    String,
+   #[serde(rename = "channel_id")]
+   channel: String,
 }
 
 /// What a plugin draws above the account's own panel.
@@ -1047,6 +1078,23 @@ impl App {
       }
    }
 
+   /// Every row the plugin added to the menu on a user, in the order it
+   /// added them. Empty on a client with no such menu.
+   #[must_use]
+   pub fn user_actions(&self) -> Vec<UserAction<'_>> {
+      RECORDER
+         .actions(MenuTarget::User)
+         .into_iter()
+         .map(|(id, label)| {
+            UserAction {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
    /// The button the plugin mounted in `slot`.
    ///
    /// # Panics
@@ -1389,6 +1437,65 @@ impl App {
       );
    }
 
+   /// Has `caller` start a call in `dm` that rings the account, and tells
+   /// whether Discord then rings for it.
+   ///
+   /// # Panics
+   ///
+   /// When the Discord build has no `CALL_CREATE`, or the plugin leaves a
+   /// payload that is no call.
+   #[must_use]
+   pub fn called(&self, dm: Channel, caller: User) -> bool {
+      let callers = vec![Caller {
+         user:    caller.0.to_string(),
+         channel: dm.0.to_string(),
+      }];
+
+      self.rings("CALL_CREATE", dm, callers)
+   }
+
+   /// Has the call in `dm` ring the account again, and tells whether Discord
+   /// then rings for it.
+   ///
+   /// # Panics
+   ///
+   /// When the Discord build has no `CALL_UPDATE`, or the plugin leaves a
+   /// payload that is no call.
+   #[must_use]
+   pub fn rung_again(&self, dm: Channel) -> bool {
+      self.rings("CALL_UPDATE", dm, Vec::new())
+   }
+
+   fn rings(&self, event: &str, dm: Channel, voice_states: Vec<Caller>) -> bool {
+      let call = Call {
+         channel: dm.0.to_string(),
+         ringing: vec![ACCOUNT.to_string()],
+         voice_states,
+      };
+      let data = serde_json::to_string(&call).expect("a call's fields are strings");
+
+      while self.session.taken().is_some() {}
+      assert!(
+         self
+            .session
+            .receive(&format!(r#"{{"t":"{event}","d":{data}}}"#))
+            .expect("the plugin settles"),
+         "the Discord build has no {event}"
+      );
+
+      let Some(taken) = self.session.taken() else {
+         return false;
+      };
+      let left = serde_json::from_str::<Call>(&taken).expect("the plugin leaves a call");
+      left.ringing.contains(&ACCOUNT.to_string())
+   }
+
+   /// Whether a click on voice channel `channel` joins it.
+   #[must_use]
+   pub fn joins_voice(&self, channel: Channel) -> bool {
+      phoenix_runtime::wasm_voice_join(channel.0)
+   }
+
    /// The panel the plugin draws above the account's own, when it draws one.
    #[must_use]
    pub fn panel(&self) -> Option<Panel> {
@@ -1562,6 +1669,11 @@ impl Member {
    /// Times them out until `until`, like `2099-01-01T00:00:00.000000+00:00`.
    pub fn time_out_until(self, until: &str) {
       RECORDER.discord(|discord| discord.time_out(self.server, self.user, until));
+   }
+
+   /// Times them out for `left` more from now.
+   pub fn time_out_for(self, left: Duration) {
+      self.time_out_until(&timestamp(SystemTime::now() + left));
    }
 }
 
@@ -1876,7 +1988,8 @@ impl UserAction<'_> {
 ///
 /// # Panics
 ///
-/// When `body` fails as some client, with what that child printed, or when
+/// When `body` fails as some client, with what that child printed, when the
+/// plugin wrote the account's settings or read states over HTTP, or when
 /// there is no client to run as.
 pub fn run(test: &str, body: impl FnOnce(&App)) {
    // Without the test binary's own crate name, as the test harness spells it.
@@ -1892,7 +2005,19 @@ pub fn run(test: &str, body: impl FnOnce(&App)) {
       let session = Session::start(&paths, host, &plugin).unwrap_or_else(|err| panic!("{err}"));
       match session.state().unwrap_or_else(|err| panic!("{err}")) {
          PluginState::Unsupported { .. } => {},
-         PluginState::On => body(&App { session, host }),
+         PluginState::On => {
+            body(&App { session, host });
+
+            let direct = RECORDER
+               .requests()
+               .into_iter()
+               .filter(Api::bypasses)
+               .collect::<Vec<Api>>();
+            assert!(
+               direct.is_empty(),
+               "{plugin} wrote Discord's state over HTTP: {direct:?}"
+            );
+         },
          state => panic!("{plugin} did not start as {host}: {state:?}"),
       }
       return;

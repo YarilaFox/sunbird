@@ -20,6 +20,8 @@ pub mod chat;
 #[cfg(desktop_locators)]
 pub mod clickable;
 #[cfg(desktop_locators)]
+pub mod codecs;
+#[cfg(desktop_locators)]
 pub mod commands;
 #[cfg(desktop_locators)]
 pub mod composer;
@@ -112,6 +114,8 @@ pub mod video;
 #[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
+pub mod voice_controls;
+#[cfg(desktop_locators)]
 pub mod voice_join;
 #[cfg(desktop_locators)]
 pub mod titlebar;
@@ -122,6 +126,8 @@ pub mod wheel;
 
 #[cfg(desktop_locators)]
 pub mod gpui;
+#[cfg(desktop_locators)]
+pub mod gpui_action;
 #[cfg(desktop_locators)]
 pub mod gpui_layout;
 #[cfg(desktop_locators)]
@@ -806,6 +812,27 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "voice controls",
+      families: DESKTOP,
+      run:      |ix| {
+         if redraw_desktop(ix) {
+            voice_controls::voice_controls(ix).map(|found| format!("{found:x?}"))
+         } else {
+            Ok("unsupported desktop target".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "codec list",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = codecs::codec_list(ix)?;
+         Ok(format!("{} {found:x?}", hookable(ix, found.serialize)?))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "stay after forward",
       families: DESKTOP,
       run:      |ix| forward::stay_after_forward(ix).map(|patch| format!("{patch:x?}")),
@@ -1277,6 +1304,10 @@ pub const LOCATORS: &[Locator] = &[
                .collect::<Vec<_>>()
                .join(", ")
          })
+         .or_else(|_| {
+            settings::settings_visibility_tree(ix)
+               .map(|tree| format!("tree, page {}, {:x?}", tree.page, tree.patches))
+         })
       },
    },
    #[cfg(desktop_locators)]
@@ -1377,6 +1408,12 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "user settings set",
+      families: DESKTOP,
+      run:      |ix| settings::user_settings_set(ix).map(|func| format!("{func:#x}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "animation frame",
       families: DESKTOP,
       run:      |ix| modal::animation_frame(ix).map(|func| format!("{func:#x}")),
@@ -1403,6 +1440,20 @@ pub const LOCATORS: &[Locator] = &[
          } else {
             Ok("unsupported desktop target".to_owned())
          }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "GPUI unit actions",
+      families: DESKTOP,
+      run:      |ix| {
+         // GPUI's own, which every build registers.
+         const NO_ACTION: &str = "zed::NoAction";
+         let found = gpui_action::actions(ix)?;
+         found
+            .unit(NO_ACTION)
+            .ok_or_else(|| format!("{found}, without {NO_ACTION}"))?;
+         Ok(found.to_string())
       },
    },
    #[cfg(desktop_locators)]
@@ -1587,7 +1638,12 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          pending::pending_delete(ix)
-            .map(|found| format!("record {:#x}, remove {:#x}", found.record, found.remove))
+            .map(|found| {
+               let copy = found
+                  .replay_remove
+                  .map_or_else(String::new, |copy| format!(" (replay copy {copy:#x})"));
+               format!("record {:#x}, remove {:#x}{copy}", found.record, found.remove)
+            })
       },
    },
    #[cfg(desktop_locators)]
@@ -1636,6 +1692,29 @@ pub const LOCATORS: &[Locator] = &[
                found.args, found.anchor, found.wrap, found.wrapper
             )
          })
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "account actions",
+      families: DESKTOP,
+      run:      |ix| {
+         match user_panel::account_actions(ix)? {
+            user_panel::AccountActions::DivId => Ok("Div::id (account-input-pair)".to_owned()),
+            user_panel::AccountActions::Node {
+               pair,
+               append,
+               child_node,
+               component,
+            } => {
+               let pair = hookable(ix, pair)?;
+               let child_node = hookable(ix, child_node)?;
+               Ok(format!(
+                  "pair {pair}, append {append:#x} -> child_node {child_node}, component \
+                   {component:x?}"
+               ))
+            },
+         }
       },
    },
    #[cfg(desktop_locators)]
@@ -1744,13 +1823,6 @@ pub const LOCATORS: &[Locator] = &[
             return Ok("x86-64 only".to_owned());
          }
          let found = favorite_media::favorite_media(ix)?;
-         // The runtime clones a poster's context, which builds from 101321
-         // share through an `Rc<dyn _>` it cannot clone.
-         if found.video.is_some_and(|video| {
-            matches!(video.context, favorite_media::VideoContext::Shared(_))
-         }) {
-            return Ok("video context is shared, posters get no star".to_owned());
-         }
          Ok(format!("{:x?}", favorite_media::poster(ix, &found)?))
       },
    },
@@ -1882,8 +1954,11 @@ pub const LOCATORS: &[Locator] = &[
                format!("covered flag {:#x} -> {:x?}", patch.site, &patch.patched[..patch.len])
             },
          };
+         let inlined = found
+            .publish_site
+            .map_or_else(String::new, |site| format!(" (render call {site:#x})"));
          Ok(format!(
-            "width {}, column {} (call {:#x}), publish {}, {gate}, rail {:#x}",
+            "width {}, column {} (call {:#x}), publish {}{inlined}, {gate}, rail {:#x}",
             hookable(ix, found.width)?,
             hookable(ix, found.column)?,
             found.column_site,
@@ -1898,6 +1973,7 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          let row = channel::channel_row(ix)?;
+         let args = row.args.ok_or("no window or app in the row")?;
          let (frame, entry) = if ix.isa == crate::index::Isa::Aarch64 {
             let setter = hookable(ix, row.setter)?;
             ("sp".to_owned(), format!(", setter {setter}, name [sp+{:#x}]", row.name))
@@ -1905,15 +1981,14 @@ pub const LOCATORS: &[Locator] = &[
             (row.frame.to_string(), String::new())
          };
          Ok(format!(
-            "{} (label call {:#x}, channel [{frame}+{:#x}], label +{:#x}, {}{entry})",
+            "{} (label call {:#x}, channel [{frame}+{:#x}], label +{:#x}, window +{:#x}, app \
+             +{:#x}{entry})",
             hookable(ix, row.func)?,
             row.site,
             row.channel,
             row.label,
-            row.args.map_or_else(
-               || "no window".to_owned(),
-               |args| format!("window +{:#x}, app +{:#x}", args.window, args.app)
-            )
+            args.window,
+            args.app
          ))
       },
    },
@@ -2309,6 +2384,139 @@ fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
          )
          && tail.iter().take(2).any(|step| step.op == Op::Ret)
    })
+}
+
+/// The branches on `client_access::enforced`'s flag where 2.0.101557 inlines
+/// it, each patched to take its not-enforced path.
+///
+/// Every inlined copy sets the read's argument (`add x0, state, #k`, or on
+/// macOS x86-64 a move of an outlined stub's answer), calls the read, then
+/// tests the flag byte of the read's answer and branches. The
+/// copies sit in `client_access.rs` and its callers, which also read the same
+/// flag elsewhere for other gates, so all must share the read and the flag.
+#[cfg(desktop_locators)]
+pub fn access_enforced_inline(ix: &Index<'_>) -> Found<Vec<CodePatch>> {
+   let this = ix.isa.arg(0).ok_or("no first argument register")?;
+   let module = ix.source("ops-surfaces/src/client_access.rs");
+   let mut funcs = module
+      .callers()
+      .iter()
+      .chain(module.iter())
+      .copied()
+      .collect::<Vec<_>>();
+   funcs.sort_unstable_by_key(|func| func.start);
+   funcs.dedup_by_key(|func| func.start);
+   let mut sites = Vec::new();
+   for func in &funcs {
+      let steps = func.steps();
+      for (at, call) in steps.iter().enumerate().skip(1) {
+         let Op::Call(read) = call.op else { continue };
+         if steps[at - 1].writes & (1 << this) == 0 {
+            continue;
+         }
+         if let Some((flag, branch, taken)) = flag_branch(ix, &steps[at + 1..]) {
+            sites.push((read, flag, branch, taken));
+         }
+      }
+   }
+   let Some(&(read, flag, ..)) = sites.first() else {
+      return Err("no inlined client_access::enforced".to_owned());
+   };
+   if sites.iter().any(|site| (site.0, site.1) != (read, flag)) {
+      return Err(format!(
+         "inlined client_access::enforced reads differ: {sites:x?}"
+      ));
+   }
+   sites
+      .iter()
+      .map(|&(_, _, branch, taken)| enforced_branch_patch(ix, branch, taken))
+      .collect()
+}
+
+/// The flag offset, the branch and whether its target is the not-enforced
+/// path, when `steps` open with a test of the flag byte the read returned.
+/// x86 Linux may set a result register between the read and the test.
+#[cfg(desktop_locators)]
+fn flag_branch(ix: &Index<'_>, steps: &[Step]) -> Option<(isize, Step, bool)> {
+   let ret = ix.isa.ret();
+   let test = |steps: &[Step]| {
+      let [test, branch, ..] = steps else {
+         return None;
+      };
+      let Op::Branch(target) = branch.op else {
+         return None;
+      };
+      match (test.op, branch.native) {
+         (
+            Op::CmpMem {
+               base,
+               offset,
+               size: 1,
+               value: 0,
+            },
+            Native::X86(mnemonic),
+         ) if base == ret => {
+            match mnemonic {
+               iced_x86::Mnemonic::Jne => Some((offset, *branch, true)),
+               iced_x86::Mnemonic::Je => Some((offset, *branch, false)),
+               _ => None,
+            }
+         },
+         (
+            Op::Load {
+               reg,
+               base,
+               offset,
+               size: 1,
+            },
+            Native::Arm64(
+               Insn::Tbz {
+                  rt,
+                  bit: 0,
+                  nonzero,
+                  target: to,
+               }
+               | Insn::Cbz {
+                  rt,
+                  nonzero,
+                  target: to,
+               },
+            ),
+         ) if base == ret && rt == reg && to == target => Some((offset, *branch, nonzero)),
+         _ => None,
+      }
+   };
+   test(steps).or_else(|| {
+      match steps {
+         [first, later @ ..] if first.writes & (1 << ret) == 0 => test(later),
+         _ => None,
+      }
+   })
+}
+
+/// Rewrites `branch` so it always takes the not-enforced path. A `cmp` with 0
+/// never overflows, so x86's `jo` there is never taken.
+#[cfg(desktop_locators)]
+fn enforced_branch_patch(ix: &Index<'_>, branch: Step, taken: bool) -> Found<CodePatch> {
+   let Op::Branch(target) = branch.op else {
+      return Err(format!("{:#x} is not a branch", branch.at));
+   };
+   let site = branch.at;
+   if matches!(branch.native, Native::Arm64(_)) {
+      let word = if taken {
+         arm64_b(site, target)?
+      } else {
+         0xD503_201F
+      };
+      return CodePatch::at(ix, site, &word.to_le_bytes());
+   }
+   let near = ix.image.read(site, 1) == Some(&[0x0F][..]);
+   match (near, taken) {
+      (false, true) => CodePatch::at(ix, site, &[0xEB]),
+      (false, false) => CodePatch::at(ix, site, &[0x70]),
+      (true, true) => CodePatch::at(ix, site, &[0x90, 0xE9]),
+      (true, false) => CodePatch::at(ix, site, &[0x0F, 0x80]),
+   }
 }
 
 /// `client_access::enforced` on x86-64, found by shape.

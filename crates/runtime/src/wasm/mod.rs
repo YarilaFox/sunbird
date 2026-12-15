@@ -126,9 +126,9 @@ pub enum WasmError {
    Manifest { name: String },
    #[error("{name}: needs Sunbird {min} or newer")]
    TooOld { name: String, min: String },
-   /// The plugin imports a function or type this host lacks. The WIT only
-   /// grows, so the plugin was built for a newer Sunbird.
-   #[error("{name}: needs a newer Sunbird ({detail})")]
+   /// The plugin imports a function or type this host lacks: one added after
+   /// this Sunbird, or one removed since the plugin was built.
+   #[error("{name}: built for another Sunbird, check for updates ({detail})")]
    Outdated { name: String, detail: String },
    #[error("{name}: {message}")]
    Start { name: String, message: String },
@@ -194,6 +194,8 @@ pub struct Guest {
    table:    ResourceTable,
    /// What each held switch holds, by setting key.
    holds:    BTreeMap<String, imports::Held>,
+   /// The shortcuts the platform listens for, by setting key.
+   keys:     BTreeMap<String, imports::KeyHold>,
    gif_handler:   bool,
    voice_handler: bool,
    blocking: bool,
@@ -213,6 +215,7 @@ pub struct Shared {
    name:        String,
    permissions: Arc<Permissions>,
    specs:       Mutex<Vec<bindings::sunbird::plugin::settings::Spec>>,
+   shortcuts:   Mutex<Vec<bindings::sunbird::plugin::settings::Shortcut>>,
    chosen:      Mutex<BTreeMap<String, Chosen>>,
    storage:     PathBuf,
    io:          Mutex<Io>,
@@ -391,6 +394,9 @@ enum Code {
    Deferred,
    /// Targets another platform.
    Foreign,
+   /// This host can't run it, for the reason given. It stays listed as
+   /// failed, so the update check still offers a copy that runs.
+   Unlinked(String),
 }
 
 pub struct Host {
@@ -741,7 +747,15 @@ impl Host {
             permissions: grants_of(name, bytes)?,
          })
       } else {
-         self.checked(name, bytes, manifest)
+         self.checked(name, bytes, manifest.clone()).or_else(|err| {
+            log::error!("{err}");
+            Ok(Checked {
+               manifest,
+               code: Code::Unlinked(err.to_string()),
+               permissions: grants_of(name, bytes)
+                  .unwrap_or_else(|_| Permissions::Declared(BTreeSet::new())),
+            })
+         })
       }
    }
 
@@ -773,11 +787,18 @@ impl Host {
       let crc = crc32fast::hash(bytes);
       let sha256 = crate::repos::sha256(bytes);
       let token = token();
+      let (state, pre) = match code {
+         Code::Foreign => (Lifecycle::Unsupported { requested }, None),
+         Code::Unlinked(why) => (Lifecycle::Failed(why), None),
+         Code::Linked(pre) if requested => (Lifecycle::Starting { token, traps: 0 }, Some(pre)),
+         Code::Linked(_) | Code::Deferred => (Lifecycle::Off, None),
+      };
       let plugin = Arc::new(Plugin {
          shared: Arc::new(Shared {
             name:        name.to_owned(),
             permissions: Arc::new(permissions),
             specs:       Mutex::new(Vec::new()),
+            shortcuts:   Mutex::new(Vec::new()),
             chosen:      Mutex::new(chosen),
             stored:      imports::stored(&storage),
             storage,
@@ -787,19 +808,13 @@ impl Host {
          crc,
          sha256,
          header,
-         state: Mutex::new(if matches!(code, Code::Foreign) {
-            Lifecycle::Unsupported { requested }
-         } else if requested {
-            Lifecycle::Starting { token, traps: 0 }
-         } else {
-            Lifecycle::Off
-         }),
+         state: Mutex::new(state),
       });
       let previous = lock(&self.plugins).insert(name.to_owned(), Arc::clone(&plugin));
       if let Some(previous) = previous {
          previous.stop(Lifecycle::Off);
       }
-      let (Code::Linked(pre), true) = (code, requested) else {
+      let Some(pre) = pre else {
          return false;
       };
       self.boot(&plugin, &pre, token);
@@ -817,6 +832,7 @@ impl Host {
          session:  Arc::downgrade(&session),
          table:    ResourceTable::new(),
          holds:    BTreeMap::new(),
+         keys:     BTreeMap::new(),
          gif_handler:   false,
          voice_handler: false,
          blocking: false,
@@ -1302,6 +1318,12 @@ impl Plugin {
 
    fn info(&self) -> PluginInfo {
       let specs = lock(&self.shared.specs).clone();
+      // Phones have no keyboard shortcuts to change.
+      let shortcuts = if cfg!(any(target_os = "android", target_os = "ios")) {
+         Vec::new()
+      } else {
+         lock(&self.shared.shortcuts).clone()
+      };
       let chosen = lock(&self.shared.chosen).clone();
       let state = match &*lock(&self.state) {
          Lifecycle::Unsupported { requested } => PluginState::Unsupported { requested: *requested },
@@ -1317,6 +1339,11 @@ impl Plugin {
          settings: specs
             .iter()
             .map(|spec| imports::setting_of(spec, chosen.get(&spec.key)))
+            .chain(
+               shortcuts
+                  .iter()
+                  .map(|spec| imports::shortcut_setting(spec, chosen.get(&spec.key))),
+            )
             .collect::<Vec<Setting>>(),
          permissions: self.shared.permissions.declared(),
       }
@@ -1499,9 +1526,13 @@ mod platform_tests {
    use super::*;
 
    fn foreign_component(extra: &str) -> Vec<u8> {
-      let manifest = format!(
+      component(&format!(
          "{{\"platform\":\"unknown\", \"enabled\":false, \"description\":\"{extra}\"}}"
-      );
+      ))
+   }
+
+   /// A component holding only `manifest`.
+   fn component(manifest: &str) -> Vec<u8> {
       let mut section = Vec::with_capacity(17 + manifest.len());
       section.push(16);
       section.extend_from_slice(b"sunbird:manifest");
@@ -1536,6 +1567,34 @@ mod platform_tests {
       assert!(!plugin.info().state.supported());
       assert!(plugin.session().is_none());
       assert!(host.toggled().0.iter().any(|enabled| enabled == name));
+      host.unload(name);
+   }
+
+   #[test]
+   fn refused_component_stays_listed_as_failed() {
+      // It runs here, but has no lifecycle export to start.
+      let bytes = component(r#"{"version":"1.0.0"}"#);
+      let dir = std::env::temp_dir().join("sunbird-platform-test");
+      let host = start(&dir).unwrap();
+      let name = "refused-fixture";
+      assert!(host.check(name, &bytes).is_err());
+      let choices = Choices {
+         enabled: Some(true),
+         ..Choices::default()
+      };
+      let checked = host.check_for_choices(name, &bytes, &choices).unwrap();
+      assert!(!host.load_checked(
+         name,
+         Source::Bytes(bytes.clone().into()),
+         &bytes,
+         choices,
+         checked,
+         dir.join("storage.json"),
+      ));
+      let info = host.plugin(name).unwrap().info();
+      assert!(info.state.error().is_some());
+      assert_eq!(info.header.version.as_deref(), Some("1.0.0"));
+      assert_eq!(host.code_crc(name), Some(crc32fast::hash(&bytes)));
       host.unload(name);
    }
 

@@ -121,6 +121,8 @@ fn spec() -> PageModalSpec {
             title:   None,
             buttons: vec![ModalButton {
                label:    i18n::t("Save & Continue").to_owned(),
+               icon:     None,
+               size:     None,
                danger:   false,
                primary:  true,
                on_press: Arc::new(|| {
@@ -130,6 +132,7 @@ fn spec() -> PageModalSpec {
             }],
          },
       ],
+      frames:   Vec::new(),
    }
 }
 
