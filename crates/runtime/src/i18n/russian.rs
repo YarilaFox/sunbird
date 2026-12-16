@@ -13,7 +13,6 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
        any time in User Settings -> Sunbird -> General." =>
          "Sunbird уже работает в Discord. Выберите параметры запуска. Их можно изменить в \
           разделе «Настройки пользователя → Настройки Sunbird → Основные».",
-      "Save & Continue" => "Сохранить и продолжить",
 
       // General
       "Language" => "Язык",
@@ -661,7 +660,6 @@ mod tests {
    fn first_launch_uses_discords_russian_locale() {
       let ru = Language::from_locale("ru-RU");
       assert_eq!(translate(ru, "Welcome to Sunbird"), "Добро пожаловать в Sunbird!");
-      assert_eq!(translate(ru, "Save & Continue"), "Сохранить и продолжить");
       assert_eq!(translate(ru, "Start Sunbird on login"), "Запускать Sunbird при входе в систему");
       assert_eq!(translate(ru, "Auto-update Sunbird on launch"), "Обновлять Sunbird при запуске");
       let hint = translate(
