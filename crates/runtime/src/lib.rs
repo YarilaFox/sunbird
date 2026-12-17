@@ -63,6 +63,7 @@ pub mod markup;
 pub mod native;
 pub mod permissions;
 mod platform;
+pub mod plugin_list;
 mod plugin_platform;
 mod plugin_registry;
 pub mod presence;
@@ -90,6 +91,7 @@ pub use platform::{
    FloatingPanelLook,
    Gesture,
    Glyph,
+   HeldKeys,
    Here,
    Holding,
    IconSpec,
@@ -529,6 +531,17 @@ fn after_js_hooks(
                other => other,
             }
          },
+         // The wasm hooks matched the path Phoenix asked for, and see the one
+         // the request now goes to.
+         discord::RequestAction::Rewrite { path, body } => {
+            match wasm::imports::intercept_request(wasm, method, &path, &body) {
+               discord::RequestAction::Pass => discord::RequestAction::Rewrite { path, body },
+               discord::RequestAction::Replace(body) => {
+                  discord::RequestAction::Rewrite { path, body }
+               },
+               other => other,
+            }
+         },
       };
    }
    js
@@ -718,6 +731,13 @@ pub fn wasm_double_tap(message: &str, modifiers: Option<TapModifiers>) -> Option
 #[must_use]
 pub fn wasm_voice_join(channel: u64) -> bool {
    wasm::actions::voice_join(channel)
+}
+
+/// Whether a wasm plugin asking about clicks took the click on `message`, the
+/// message's JSON. Blocks on each plugin in turn, and each one hears it.
+#[must_use]
+pub fn wasm_message_click(message: &str) -> bool {
+   wasm::actions::clicked(message)
 }
 
 /// Passes what the user did on wasm page `page` to the plugin that opened it.

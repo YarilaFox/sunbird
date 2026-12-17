@@ -7,9 +7,11 @@ use phoenix_runtime::{
    Control,
    PluginInfo,
    i18n,
-   installer::{
-      Installed,
-      Replaced,
+   installer::Installed,
+   repos::{
+      self,
+      Fetch,
+      Repo,
    },
    update::Catalog,
 };
@@ -86,6 +88,7 @@ fn submit(field: Field) {
       },
       Field::ThemeUrl if !input.is_empty() => theme_status(crate::themes::looks::download(input)),
       Field::ThemeParam(theme, at) => pick_param(theme, at, |param, _| typed(param, input)),
+      Field::Repository if !input.is_empty() => add_repo(draft.clone()),
       Field::Setting(index, at) => {
          let Some(plugin) = plugin(index) else {
             return;
@@ -115,7 +118,7 @@ fn submit(field: Field) {
          };
          phoenix_runtime::set_setting(&plugin.name, &setting.key, value);
       },
-      Field::Eval | Field::Install | Field::ThemeUrl | Field::Code(_) => {},
+      Field::Eval | Field::Install | Field::ThemeUrl | Field::Repository | Field::Code(_) => {},
    }
 }
 
@@ -124,6 +127,8 @@ fn press(pressed: Press) {
    match pressed {
       Press::PickFile => crate::picker::pick(crate::settings::picked),
       Press::PickTheme => crate::picker::pick(crate::settings::picked_theme),
+      Press::ExportList => export_list(),
+      Press::ImportList => crate::picker::pick(import_list),
       Press::ToggleTheme(index) => toggle_theme(index),
       Press::DeleteTheme(index) => delete_theme(index),
       Press::ThemeParam(theme, at, option) => {
@@ -192,6 +197,9 @@ fn press(pressed: Press) {
          }
       },
       Press::Listed(index) => listed(index),
+      Press::RepoListed(repo, index) => repo_listed(repo, index),
+      Press::RemoveRepo(index) => remove_repo(index),
+      Press::RefetchRepos => repos::fetch_all(true),
       Press::CheckUpdates => check_updates(),
       Press::ApplyUpdate => {
          phoenix_runtime::update::apply();
@@ -211,11 +219,15 @@ fn press(pressed: Press) {
          let mut settings = settings();
          settings.hide_installed = !settings.hide_installed;
       },
-      Press::OpenInstall => phoenix_runtime::update::fetch_catalog(),
+      Press::OpenInstall => {
+         phoenix_runtime::update::fetch_catalog();
+         repos::fetch_all(false);
+      },
       Press::StartDiscordUpdate => {
          #[cfg(target_os = "android")]
          crate::discord_update::start();
       },
+      Press::PluginEntry(id) => crate::js::settings_entry_pressed(id),
       Press::OpenMain
       | Press::OpenThemes
       | Press::OpenConsole
@@ -234,6 +246,46 @@ fn set_language(language: Option<phoenix_runtime::language::Language>) {
    if language.is_none() {
       crate::language::detect_now();
       crate::language::watch();
+   }
+}
+
+fn export_list() {
+   let copied = phoenix_runtime::plugin_list::export()
+      .map_err(|err| err.to_string())
+      .and_then(|json| crate::picker::copy(&json));
+   match copied {
+      Ok(()) => {
+         phoenix_runtime::toast(&i18n::args(
+            "Copied your plugin list, save it as {} to share it",
+            &[phoenix_runtime::plugin_list::FILE_NAME],
+         ));
+      },
+      Err(err) => {
+         log::error!("export plugin list: {err}");
+         phoenix_runtime::toast(&i18n::args("Export failed: {}", &[&err]));
+      },
+   }
+}
+
+/// Runs on the picker's thread, since the import asks first and waits.
+fn import_list(picked: crate::picker::Picked) {
+   let imported = match picked {
+      Ok(Some((_, bytes))) => {
+         phoenix_runtime::plugin_list::import(&bytes).map_err(|err| err.to_string())
+      },
+      Ok(None) => return,
+      Err(err) => Err(i18n::args("The file picker failed: {}", &[&err])),
+   };
+   match imported {
+      Ok(Some(done)) => {
+         log::info!("{done}");
+         phoenix_runtime::toast(&done.to_string());
+      },
+      Ok(None) => {},
+      Err(err) => {
+         log::error!("import plugin list: {err}");
+         phoenix_runtime::toast(&i18n::args("Import failed: {}", &[&err]));
+      },
    }
 }
 
@@ -367,39 +419,187 @@ fn listed(index: usize) {
    match present {
       None => {
          let name = plugin.name.clone();
-         {
-            let mut state = settings();
-            if state.installing.contains(&name) {
-               return;
-            }
-            state.installing.push(name.clone());
-         }
-         // Off the worker, so the page shows the download while it runs and
-         // a second tap finds it underway.
-         std::thread::spawn(move || {
-            installed(phoenix_runtime::update::install_listed(&name), &name);
-            settings().installing.retain(|other| *other != name);
-            if let Some(worker) = WORKER.get() {
-               let _ = worker.send(Job::Refresh);
-            }
+         download(plugin.name.clone(), move || {
+            phoenix_runtime::update::install_listed(&name)
          });
       },
-      Some(info) if info.installed => {
-         settings().install_status = Some(match phoenix_runtime::uninstall(&info.name) {
-            Ok(outcome) => {
-               (
-                  format!("{}.", uninstalled(&info.name, outcome)),
-                  Color::String.argb(),
-               )
-            },
-            Err(err) => (
-               i18n::args("Uninstall failed: {}", &[&err.to_string()]),
-               Color::Error.argb(),
-            ),
-         });
-      },
+      Some(info) if info.installed => uninstall_listed(&info.name),
       Some(_) => {},
    }
+}
+
+/// The same for a plugin a repository lists. Only a copy that came from that
+/// repository is its to uninstall.
+fn repo_listed(repo: usize, index: usize) {
+   let Some(Repo {
+      url,
+      state: Fetch::Loaded(listed),
+   }) = repos::list().into_iter().nth(repo)
+   else {
+      return;
+   };
+   let Some(plugin) = listed.into_iter().nth(index) else {
+      return;
+   };
+   let present = settings()
+      .plugins
+      .iter()
+      .find(|other| other.name == plugin.name)
+      .cloned();
+   match (present, plugin.download) {
+      (None, Some(from)) => {
+         let name = plugin.name.clone();
+         download(plugin.name, move || repos::install(&url, &name, &from));
+      },
+      (Some(info), _) if info.installed && repos::sources().get(&info.name) == Some(&url) => {
+         uninstall_listed(&info.name);
+      },
+      _ => {},
+   }
+}
+
+fn remove_repo(index: usize) {
+   let Some(repo) = repos::list().into_iter().nth(index) else {
+      return;
+   };
+   let status = match repos::remove(&repo.url) {
+      Ok(()) => {
+         (
+            i18n::args("Removed repository {}.", &[&repo.label()]),
+            Color::String.argb(),
+         )
+      },
+      Err(err) => {
+         log::error!("removing repository {}: {err}", repo.url);
+         (
+            i18n::args("Could not remove repository: {}", &[&err.to_string()]),
+            Color::Error.argb(),
+         )
+      },
+   };
+   settings().install_status = Some(status);
+}
+
+/// Adds the repository typed as `draft` once the user confirms it, off the
+/// worker, since the sheet waits for an answer and adding one downloads its
+/// plugin list. A failed or canceled add puts the text back as the field's
+/// draft, so submitting it again tries again. One submitted while another is
+/// still being added stays the field's draft, to submit once that one is done.
+fn add_repo(draft: String) {
+   {
+      let mut state = settings();
+      if state.adding_repo {
+         state.drafts.insert(Field::Repository, draft);
+         return;
+      }
+      state.adding_repo = true;
+   }
+   std::thread::spawn(move || {
+      let input = draft.trim();
+      if !confirm_repo(input) {
+         let mut state = settings();
+         state.adding_repo = false;
+         state.drafts.entry(Field::Repository).or_insert(draft);
+         drop(state);
+         return;
+      }
+      settings().install_status =
+         Some((i18n::t("Adding the repository...").to_owned(), Color::Muted.argb()));
+      if let Some(worker) = WORKER.get() {
+         let _ = worker.send(Job::Refresh);
+      }
+      let added = repos::add(input);
+      if let Err(err) = &added {
+         log::error!("adding repository {input}: {err}");
+      }
+      let mut state = settings();
+      state.adding_repo = false;
+      state.install_status = Some(match added {
+         Ok(url) => {
+            (
+               i18n::args("Added repository {}.", &[&repos::label(&url)]),
+               Color::String.argb(),
+            )
+         },
+         Err(err) => {
+            let status = (
+               i18n::args("Could not add repository: {}", &[&err.to_string()]),
+               Color::Error.argb(),
+            );
+            state.drafts.entry(Field::Repository).or_insert(draft);
+            status
+         },
+      });
+      drop(state);
+      if let Some(worker) = WORKER.get() {
+         let _ = worker.send(Job::Refresh);
+      }
+   });
+}
+
+/// Asks before adding repository `input`, since its plugins run with the
+/// user's Discord session and nobody has checked them.
+fn confirm_repo(input: &str) -> bool {
+   use crate::patches::menu::{
+      MenuItem,
+      SheetBody,
+      show,
+   };
+   let item = |label: &str, danger| {
+      MenuItem {
+         label: label.to_owned(),
+         icon: None,
+         danger,
+      }
+   };
+   let body = SheetBody {
+      text:      i18n::repository_warning(input, " "),
+      monospace: false,
+      highlight: false,
+   };
+   show(
+      Some(i18n::t("Add this repository?").to_owned()),
+      Some(body),
+      vec![item(i18n::t("Add repository"), true), item(i18n::t("Cancel"), false)],
+   ) == Some(0)
+}
+
+/// Runs `install` for plugin `name` off the worker, so the page shows the
+/// download while it runs and a second tap finds it underway.
+fn download(
+   name: String,
+   install: impl FnOnce() -> Result<Installed, phoenix_runtime::Error> + Send + 'static,
+) {
+   {
+      let mut state = settings();
+      if state.installing.contains(&name) {
+         return;
+      }
+      state.installing.push(name.clone());
+   }
+   std::thread::spawn(move || {
+      installed(install(), &name);
+      settings().installing.retain(|other| *other != name);
+      if let Some(worker) = WORKER.get() {
+         let _ = worker.send(Job::Refresh);
+      }
+   });
+}
+
+fn uninstall_listed(name: &str) {
+   let status = match phoenix_runtime::uninstall(name) {
+      Ok(outcome) => {
+         (
+            format!("{}.", uninstalled(name, outcome)),
+            Color::String.argb(),
+         )
+      },
+      Err(err) => (
+         i18n::args("Uninstall failed: {}", &[&err.to_string()]),
+         Color::Error.argb(),
+      ),
+   };
+   settings().install_status = Some(status);
 }
 
 fn uninstalled(name: &str, outcome: phoenix_runtime::Uninstalled) -> String {
@@ -416,24 +616,7 @@ fn installed(result: Result<Installed, phoenix_runtime::Error>, from: &str) {
    let status = match result {
       Ok(installed) => {
          log::info!("{installed} from {from}");
-         let name = &installed.name;
-         let done = match &installed.replaced {
-            Replaced::Nothing => i18n::args("Installed {}", &[name]),
-            Replaced::Bundled => i18n::args("Installed {} over the bundled one", &[name]),
-            Replaced::Installed {
-               from: Some(from),
-               to: Some(to),
-            } if from != to => i18n::args(
-               "Updated {} {} \u{2192} {}",
-               &[name, from, to],
-            ),
-            Replaced::Installed {
-               from: Some(version),
-               to: Some(_),
-               ..
-            } => i18n::args("Reinstalled {} {}", &[name, version]),
-            Replaced::Installed { .. } => i18n::args("Updated {}", &[name]),
-         };
+         let done = i18n::installed(&installed);
          (
             i18n::args("{}. It is on the Sunbird page now.", &[&done]),
             Color::String.argb(),

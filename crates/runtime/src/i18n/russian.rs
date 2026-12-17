@@ -247,16 +247,44 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       // Plugins
       "Open Plugin Catalog to install plugins." => "Чтобы установить плагины, откройте каталог.",
       "No plugins match the current filters." => "Под эти фильтры не подходит ни один плагин.",
-      "+ File" => "+ Файл",
-      "+ URL" => "+ Ссылка",
-      "Open Folder" => "Открыть папку",
+      "Install from URL" => "Установить по ссылке",
+      "Install from File" => "Установить из файла",
+      "Open Plugins Folder" => "Открыть папку плагинов",
+      "Open Themes Folder" => "Открыть папку тем",
+      "Import Plugin List" => "Импортировать список плагинов",
+      "Export Plugin List" => "Экспортировать список плагинов",
+      "Copied your plugin list, paste it into {} to share it" =>
+         "Список плагинов скопирован. Чтобы поделиться им, вставьте его в файл {}.",
+      "Copied your plugin list, save it as {} to share it" =>
+         "Список плагинов скопирован. Чтобы поделиться им, сохраните его в файле {}.",
+      "Export failed: {}" => "Не удалось экспортировать список: {}",
+      "Import failed: {}" => "Не удалось импортировать список: {}",
+      "Import plugin list?" => "Импортировать список плагинов?",
+      "Sets the switches and settings of the {} plugins the list names to match it." =>
+         "Настройки и состояние переключателей будут взяты из списка. Плагинов в списке: {}.",
+      "Installs {} from Sunbird's catalog." =>
+         "Из каталога Sunbird будут установлены следующие плагины: {}.",
+      "Import" => "Импортировать",
+      ", installed {}" => ", установлены: {}",
+      ". Not in the catalog: {}" => ". Нет в каталоге: {}",
+      ". Could not install {}" => ". Не удалось установить: {}",
+      ". Skipped {} settings" => ". Пропущено настроек: {}",
       "Enable All" => "Включить все",
       "Disable All" => "Отключить все",
       "Broken on this Discord build" => "Не работает в этой сборке Discord",
       "Nothing here" => "Здесь пока пусто",
 
       // Catalog
-      "+ Repository" => "+ Репозиторий",
+      "Add Repository" | "Add repository" => "Добавить репозиторий",
+      "Remove Repository" | "Remove repository" => "Удалить репозиторий",
+      "Add this repository?" => "Добавить этот репозиторий?",
+      "Unreviewed plugins" => "Непроверенные плагины",
+      "Plugins from {} run inside Discord as you: they can read your messages, send messages and \
+       change your account. Sunbird does not review them.{}Add it only if you trust whoever runs \
+       it." =>
+         "Плагины из {} действуют в Discord от вашего имени. Они могут читать и отправлять \
+          сообщения и изменять вашу учётную запись. Sunbird не проверяет эти плагины.{}Добавляйте \
+          репозиторий, только если доверяете его владельцу.",
       "Fetching catalog..." => "Загрузка каталога…",
       "Loading official plugins from assets.sunbird.tools." =>
          "Загружаем официальные плагины с assets.sunbird.tools.",
@@ -596,6 +624,17 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "{} has an update" => "Доступно обновление для {}",
       "{} and {} have updates" => "Доступны обновления для {} и {}",
       "{}, {} and {} more have updates" => "Доступны обновления для {}, {} и ещё {}",
+      "Plugin list" => "Список плагинов",
+      "Copy your plugin list" => "Скопировать список плагинов",
+      "Import a sunbird-plugins.json" => "Импортировать sunbird-plugins.json",
+      "From a repository" => "Из репозитория",
+      "owner/repo or an https:// index URL" => "владелец/репозиторий или https://-ссылка на индекс",
+      "Sunbird does not review plugins from repositories. Add only those of people you trust." =>
+         "Sunbird не проверяет плагины из репозиториев. Добавляйте только репозитории тех, кому \
+          доверяете.",
+      "Adding the repository..." => "Добавляем репозиторий…",
+      "Added repository {}." => "Добавлен репозиторий {}.",
+      "Removed repository {}." => "Удалён репозиторий {}.",
       "From Sunbird" => "От Sunbird",
       "Hide installed plugins" => "Скрыть установленные плагины",
       "Every listed plugin is installed" => "Все плагины из списка уже установлены",

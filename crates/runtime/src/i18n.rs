@@ -46,6 +46,37 @@ fn fill(template: &str, args: &[&str]) -> String {
    text
 }
 
+const REPOSITORY_WARNING: &str = "Plugins from {} run inside Discord as you: they can read \
+   your messages, send messages and change your account. Sunbird does not review them.{}Add it \
+   only if you trust whoever runs it.";
+
+/// The repository prompt uses two paragraphs on desktop and one on mobile.
+#[must_use]
+pub fn repository_warning(repository: &str, separator: &str) -> String {
+   args(REPOSITORY_WARNING, &[repository, separator])
+}
+
+/// Summary for the install toast, including the previous version when known.
+#[must_use]
+pub fn installed(plugin: &crate::installer::Installed) -> String {
+   use crate::installer::Replaced;
+
+   let name = &plugin.name;
+   match &plugin.replaced {
+      Replaced::Nothing => args("Installed {}", &[name]),
+      Replaced::Bundled => args("Installed {} over the bundled one", &[name]),
+      Replaced::Installed {
+         from: Some(from),
+         to: Some(to),
+      } if from != to => args("Updated {} {} → {}", &[name, from, to]),
+      Replaced::Installed {
+         from: Some(version),
+         to: Some(_),
+      } => args("Reinstalled {} {}", &[name, version]),
+      Replaced::Installed { .. } => args("Updated {}", &[name]),
+   }
+}
+
 /// How many plugins a repository lists.
 #[must_use]
 pub fn plugin_count(count: usize) -> String {
@@ -343,16 +374,45 @@ fn spanish(english: &str) -> Option<&'static str> {
          "Abre el catálogo de complementos para instalar algunos.",
       "No plugins match the current filters." =>
          "Ningún complemento coincide con los filtros actuales.",
-      "+ File" => "+ Archivo",
-      "+ URL" => "+ URL",
-      "Open Folder" => "Abrir carpeta",
+      "Install from URL" => "Instalar desde una URL",
+      "Install from File" => "Instalar desde un archivo",
+      "Open Plugins Folder" => "Abrir carpeta de complementos",
+      "Open Themes Folder" => "Abrir carpeta de temas",
+      "Import Plugin List" => "Importar lista de complementos",
+      "Export Plugin List" => "Exportar lista de complementos",
+      "Copied your plugin list, paste it into {} to share it" =>
+         "Se copió la lista de complementos. Pégala en {} para compartirla.",
+      "Copied your plugin list, save it as {} to share it" =>
+         "Se copió la lista de complementos. Guárdala como {} para compartirla.",
+      "Export failed: {}" => "Error al exportar: {}",
+      "Import failed: {}" => "Error al importar: {}",
+      "Import plugin list?" => "¿Importar la lista de complementos?",
+      "Sets the switches and settings of the {} plugins the list names to match it." =>
+         "Se aplicarán los ajustes y el estado de activación de los complementos de la lista. \
+          Total: {}.",
+      "Installs {} from Sunbird's catalog." =>
+         "Se instalarán estos complementos del catálogo de Sunbird: {}.",
+      "Import" => "Importar",
+      ", installed {}" => ", instalados: {}",
+      ". Not in the catalog: {}" => ". No están en el catálogo: {}",
+      ". Could not install {}" => ". No se pudieron instalar: {}",
+      ". Skipped {} settings" => ". Ajustes omitidos: {}",
       "Enable All" => "Activar todos",
       "Disable All" => "Desactivar todos",
       "Broken on this Discord build" => "Roto en esta versión de Discord",
       "Nothing here" => "No hay nada aquí",
 
       // Catalog
-      "+ Repository" => "+ Repositorio",
+      "Add Repository" | "Add repository" => "Añadir repositorio",
+      "Remove Repository" | "Remove repository" => "Eliminar repositorio",
+      "Add this repository?" => "¿Añadir este repositorio?",
+      "Unreviewed plugins" => "Complementos sin revisar",
+      "Plugins from {} run inside Discord as you: they can read your messages, send messages and \
+       change your account. Sunbird does not review them.{}Add it only if you trust whoever runs \
+       it." =>
+         "Los complementos de {} actúan en Discord en tu nombre. Pueden leer y enviar mensajes y \
+          modificar tu cuenta. Sunbird no los revisa.{}Añade el repositorio solo si confías en \
+          quien lo administra.",
       "Fetching catalog..." => "Obteniendo el catálogo...",
       "Loading official plugins from assets.sunbird.tools." =>
          "Cargando los complementos oficiales de assets.sunbird.tools.",
@@ -683,7 +743,7 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Updated {}" => "Se actualizó {}",
       "{}. It is on the Sunbird page now." =>
          "{}. Ya está en la página de Sunbird.",
-      "Imported {}" => "Se importó {}",
+      "Imported {}" => "Importación completada: {}",
       "Updated {}, but not shown: {}" => "Se actualizó {}, pero no se muestra: {}",
       "Failed: {}" => "Error: {}",
 
@@ -707,6 +767,17 @@ fn spanish(english: &str) -> Option<&'static str> {
       "{} and {} have updates" => "{} y {} tienen actualizaciones",
       "{}, {} and {} more have updates" =>
          "{}, {} y {} más tienen actualizaciones",
+      "Plugin list" => "Lista de complementos",
+      "Copy your plugin list" => "Copiar tu lista de complementos",
+      "Import a sunbird-plugins.json" => "Importar un archivo sunbird-plugins.json",
+      "From a repository" => "Desde un repositorio",
+      "owner/repo or an https:// index URL" => "propietario/repositorio o URL https:// del índice",
+      "Sunbird does not review plugins from repositories. Add only those of people you trust." =>
+         "Sunbird no revisa los complementos de los repositorios. Añade solo los de personas de \
+          confianza.",
+      "Adding the repository..." => "Añadiendo el repositorio...",
+      "Added repository {}." => "Repositorio {} añadido.",
+      "Removed repository {}." => "Repositorio {} eliminado.",
       "From Sunbird" => "Desde Sunbird",
       "Hide installed plugins" => "Ocultar complementos instalados",
       "Every listed plugin is installed" =>
@@ -765,6 +836,8 @@ fn spanish(english: &str) -> Option<&'static str> {
 mod tests {
    use super::{
       Language,
+      REPOSITORY_WARNING,
+      fill,
       plugins,
       translate,
    };
@@ -775,6 +848,22 @@ mod tests {
          assert_eq!(translate(language, "Unlisted {}"), "Unlisted {}");
       }
       assert_eq!(translate(Language::Russian, "Language"), "Язык");
+   }
+
+   #[test]
+   fn repository_warning_keeps_the_source_and_trust_advice_in_both_layouts() {
+      for (language, advice) in [
+         (Language::English, "Add it only if"),
+         (Language::Spanish, "Añade el repositorio solo si"),
+         (Language::Russian, "Добавляйте репозиторий, только если"),
+      ] {
+         for separator in [" ", "\n\n"] {
+            let message = fill(translate(language, REPOSITORY_WARNING), &["owner/repo", separator]);
+            assert!(message.contains("owner/repo"));
+            assert!(message.contains(&format!("{separator}{advice}")));
+            assert!(!message.contains("{}"));
+         }
+      }
    }
 
    #[test]

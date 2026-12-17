@@ -690,6 +690,8 @@ enum Action {
    EditPluginCode(String),
    OpenInstallUrl,
    InstallFromFile,
+   ExportPlugins,
+   ImportPlugins,
    UninstallPlugin(String),
    InstallCatalog(String),
    /// A plugin a repository lists: the repository's index URL and the name.
@@ -971,7 +973,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                match phoenix_runtime::install_file(&file_name, bytes) {
                   Ok(installed) => {
                      log::info!("sunbird settings: {installed} from {file_name}");
-                     phoenix_ui_desktop::toast(&installed.to_string());
+                     phoenix_ui_desktop::toast(&i18n::installed(&installed));
                      crate::settings::refresh();
                   },
                   Err(err) => {
@@ -983,6 +985,10 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                   },
                }
             });
+         },
+         Action::ExportPlugins => plugins::export_list(),
+         Action::ImportPlugins => {
+            std::thread::spawn(plugins::import_list);
          },
          Action::UninstallPlugin(name) => {
             if let Err(err) = phoenix_runtime::uninstall(&name) {
@@ -1014,22 +1020,60 @@ fn open_add_repository() {
          "Plugin repository: an https:// index URL or a GitHub owner/repo",
       )
       .to_owned(),
-      on_submit: Arc::new(|text| {
-         match phoenix_runtime::repos::add(&text) {
-            Ok(url) => {
-               let label = phoenix_runtime::repos::label(&url);
-               phoenix_ui_desktop::toast(&i18n::args("Added repository {}", &[&label]));
-            },
-            Err(err) => {
-               log::warn!("sunbird settings: add repository: {err}");
-               phoenix_ui_desktop::toast(&i18n::args(
-                  "Could not add repository: {}",
-                  &[&err.to_string()],
-               ));
-            },
-         }
-      }),
+      on_submit: Arc::new(confirm_repository),
    });
+}
+
+/// Asks before adding repository `text`, since its plugins run with the
+/// user's Discord session and nobody has checked them.
+fn confirm_repository(text: String) {
+   use crate::modal::{
+      ModalButton,
+      ModalSection,
+      PageModalSpec,
+   };
+
+   let page_id = Arc::new(OnceLock::<u64>::new());
+   let close_id = Arc::clone(&page_id);
+   let id = crate::modal::open_page(PageModalSpec {
+      title:    i18n::t("Add this repository?").to_owned(),
+      sections: vec![
+         ModalSection::Text {
+            title: Some(i18n::t("Unreviewed plugins").to_owned()),
+            text:  i18n::repository_warning(&text, "\n\n"),
+         },
+         ModalSection::Footer(vec![ModalButton {
+            label:    i18n::t("Add Repository").to_owned(),
+            icon:     None,
+            size:     None,
+            danger:   true,
+            primary:  false,
+            on_press: Arc::new(move || {
+               if let Some(&id) = close_id.get() {
+                  crate::modal::close_page(id);
+               }
+               let text = text.clone();
+               std::thread::spawn(move || {
+                  match phoenix_runtime::repos::add(&text) {
+                     Ok(url) => {
+                        let label = phoenix_runtime::repos::label(&url);
+                        phoenix_ui_desktop::toast(&i18n::args("Added repository {}", &[&label]));
+                     },
+                     Err(err) => {
+                        log::warn!("sunbird settings: add repository: {err}");
+                        phoenix_ui_desktop::toast(&i18n::args(
+                           "Could not add repository: {}",
+                           &[&err.to_string()],
+                        ));
+                     },
+                  }
+               });
+            }),
+         }]),
+      ],
+      frames:   Vec::new(),
+   });
+   let _ = page_id.set(id);
 }
 
 /// Installs plugin `name` as repository `repo` last listed it.
@@ -1052,7 +1096,7 @@ fn announce_install(
    match result {
       Ok(installed) => {
          log::info!("sunbird settings: {installed}");
-         phoenix_ui_desktop::toast(&installed.to_string());
+         phoenix_ui_desktop::toast(&i18n::installed(&installed));
       },
       Err(err) => {
          log::warn!("sunbird settings: install {name}: {err}");
@@ -1658,21 +1702,57 @@ impl Builder {
       });
    }
 
-   /// An 18px icon drawn from `svg`, or `fallback` as text when icons cannot
-   /// be drawn, running `action` when pressed.
-   fn icon_button(&self, svg: &str, fallback: &str, action: Action) -> Option<RawDiv> {
-      self.tinted_icon_button(svg, fallback, self.theme.muted, action)
+   /// An 18px icon drawn from `svg` with `label` as its tooltip, or
+   /// `fallback` as text when icons cannot be drawn, running `action` when
+   /// pressed. `id` names the tooltip's element.
+   fn icon_button(
+      &self,
+      id: &str,
+      svg: &str,
+      fallback: &str,
+      label: &str,
+      action: Action,
+   ) -> Option<RawAnyElement> {
+      self.tinted_icon_button(id, svg, fallback, label, self.theme.muted, action)
+   }
+
+   /// Discord's `mana` icon as a toolbar button running `action`, with
+   /// `label` as its tooltip, or `label` as text where icons cannot be drawn.
+   /// `id` names the tooltip's element.
+   fn tool_button(
+      &self,
+      id: &str,
+      mana: &str,
+      label: &str,
+      color: [f32; 4],
+      action: Action,
+   ) -> Option<RawAnyElement> {
+      let mut cell = chain(self.sym.div_flex, self.raw_div());
+      self.style_div(&mut cell, |s| {
+         s.lengths(&s.at.padding, gpui_px(6.0));
+         s.lengths(&s.at.corner_radii, gpui_px(4.0));
+      });
+      let path = crate::icons::path(&phoenix_runtime::IconSpec::Mana(mana.to_owned()));
+      if let (Some(svgs), Some(path)) = (SVG.get(), path) {
+         let mut icon = svg_icon(self, svgs, path, gpui_px(20.0), color);
+         self.push_any(&mut cell, &mut icon);
+      } else {
+         cell = self.push_div(cell, self.text_line(label, color, 13.0)?);
+      }
+      crate::composer::buttons::with_tooltip(self.clickable(cell, action), id, label)
    }
 
    /// [`Self::icon_button`] in `color`, like the theme's danger red for a
    /// destructive action.
    fn tinted_icon_button(
       &self,
+      id: &str,
       svg: &str,
       fallback: &str,
+      label: &str,
       color: [f32; 4],
       action: Action,
-   ) -> Option<RawDiv> {
+   ) -> Option<RawAnyElement> {
       let mut button = chain(self.sym.div_flex, self.raw_div());
       self.style_div(&mut button, |s| {
          s.lengths(&s.at.padding, gpui_px(4.0));
@@ -1684,7 +1764,7 @@ impl Builder {
       } else {
          button = self.push_div(button, self.text_line(fallback, color, 16.0)?);
       }
-      Some(self.clickable(button, action))
+      crate::composer::buttons::with_tooltip(self.clickable(button, action), id, label)
    }
 
    fn text_line(&self, text: &str, color_hsla: [f32; 4], font_px: f32) -> Option<RawDiv> {

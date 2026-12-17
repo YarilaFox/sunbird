@@ -18,6 +18,7 @@ use phoenix_runtime::{
    CommandOutcome,
    Decoration,
    Gesture,
+   HeldKeys,
    Look,
    MenuTarget,
    MountSlot,
@@ -1193,7 +1194,7 @@ impl App {
       self.session.wait().expect("the plugin settles");
       match action {
          RequestAction::Pass => Some(body),
-         RequestAction::Replace(body) => Some(body),
+         RequestAction::Replace(body) | RequestAction::Rewrite { body, .. } => Some(body),
          RequestAction::Drop | RequestAction::Respond { .. } => None,
       }
    }
@@ -1379,6 +1380,16 @@ impl App {
    #[must_use]
    pub fn double_tap(&self, message: &Message) -> Option<Gesture> {
       phoenix_runtime::wasm_double_tap(&message.json(), None)
+   }
+
+   /// Clicks `message` holding `held`, and whether a plugin took the click
+   /// from Discord, once what the plugin started from it has settled.
+   pub fn click(&self, message: &Message, held: HeldKeys) -> bool {
+      RECORDER.hold(held);
+      let taken = phoenix_runtime::wasm_message_click(&message.json());
+      RECORDER.hold(HeldKeys::default());
+      self.session.wait().expect("the plugin settles");
+      taken
    }
 
    /// Has the user take option `option` of the next picker the plugin
@@ -1693,6 +1704,22 @@ impl Channel {
    #[must_use]
    pub fn muted(self) -> Self {
       RECORDER.discord(|discord| discord.mute_channel(self.0));
+      self
+   }
+
+   /// Never opened, so the cache keeps no read state for it until it is
+   /// read.
+   #[must_use]
+   pub fn unopened(self) -> Self {
+      RECORDER.discord(|discord| discord.unopen_channel(self.0));
+      self
+   }
+
+   /// Its row in `channels` lags its read state, naming the message before
+   /// the newest.
+   #[must_use]
+   pub fn stale(self) -> Self {
+      RECORDER.discord(|discord| discord.stale_channel(self.0));
       self
    }
 
