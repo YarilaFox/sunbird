@@ -191,6 +191,20 @@ pub type OnPress = Arc<dyn Fn() + Send + Sync>;
 /// A section inside a native GPUI page modal (`phoenix.ui.openPage`).
 #[derive(Clone)]
 pub enum ModalSection {
+   /// Starts the settings rows on the built-in plugin page.
+   Settings,
+   SettingAction {
+      label:       String,
+      description: Option<String>,
+      button:      ModalButton,
+   },
+   Secret {
+      field:       SettingField,
+      description: Option<String>,
+      set:         bool,
+      /// Shared with frame snapshots, true until the blank editor is ready.
+      editor:      Option<Arc<AtomicBool>>,
+   },
    Buttons {
       title:   Option<String>,
       buttons: Vec<ModalButton>,
@@ -439,16 +453,14 @@ impl FieldStatus {
    }
 }
 
-/// A plugin's secret setting, typed into the one-line field. Other settings
-/// are edited in place on the plugin's page, but a secret is never drawn, so
-/// the field starts empty.
+/// Identity of a secret row. The saved value never enters the modal.
 #[derive(Clone)]
 pub struct SettingField {
    pub plugin: String,
    pub key:    String,
    pub title:  String,
    /// Runs on a worker thread once the value is saved.
-   pub then:   Option<Arc<dyn Fn() + Send + Sync>>,
+   pub then:   OnPress,
 }
 
 /// A one-line field a plugin asks for, like `phoenix.ui.addProfileTab`'s
@@ -463,11 +475,10 @@ pub struct Prompt {
 #[derive(Clone)]
 enum FieldTarget {
    Install,
-   Setting(SettingField),
    Prompt(Prompt),
 }
 
-/// The one-line field modal: a plugin URL to install, a setting, or a prompt.
+/// The one-line field modal: a plugin URL to install, or a prompt.
 #[derive(Clone)]
 struct InstallUrlModal {
    target:       FieldTarget,
@@ -1121,6 +1132,7 @@ fn wrap_scale_fade(
 /// render when `window` and `app` are live.
 struct FieldEntities {
    url:    Option<RawEntity>,
+   secret: Option<RawEntity>,
    code:   Option<RawEntity>,
    search: Option<RawEntity>,
 }
@@ -1128,6 +1140,7 @@ struct FieldEntities {
 impl FieldEntities {
    const fn slot(&mut self, which: FieldSlot) -> &mut Option<RawEntity> {
       match which {
+         FieldSlot::Secret => &mut self.secret,
          FieldSlot::Url => &mut self.url,
          FieldSlot::Code => &mut self.code,
          FieldSlot::Search => &mut self.search,
@@ -1138,6 +1151,7 @@ impl FieldEntities {
 static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
    Mutex::new(FieldEntities {
       url:    None,
+      secret: None,
       code:   None,
       search: None,
    })
@@ -1683,6 +1697,7 @@ pub fn prime_page(spec: &PageModalSpec, app: *mut c_void, window: *mut c_void) {
 /// fields, or the Sunbird page's search box.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FieldSlot {
+   Secret,
    Url,
    Code,
    Search,
@@ -1721,6 +1736,7 @@ enum ModalAction {
    CopyCode,
    TogglePreview,
    SubmitInstallUrl,
+   Secret(u64, String, SecretAction),
    /// A slider's thumb, which a press starts dragging.
    Thumb(crate::slider::Grab),
 }
@@ -1732,6 +1748,7 @@ enum ModalAction {
 #[derive(Clone, Copy)]
 enum Holder {
    Frame(u64),
+   Modal,
    Panel(u64),
 }
 
@@ -1740,7 +1757,23 @@ struct ModalActions {
    generation: u64,
    /// The first id each panel's latest draw registered.
    drawn_from: HashMap<u64, u64>,
+   /// Stable ids for native `Select` / `Radio` / `Segmented` callbacks, keyed
+   /// by `(panel, control_id)` with an option fingerprint so open popups keep
+   /// working across repaints while option replacements or reorderings allocate
+   /// a fresh id and reject obsolete selections.
+   selects:    HashMap<(Option<u64>, String), (u64, u64)>,
    held:       HashMap<u64, (Holder, ModalAction)>,
+}
+
+impl ModalActions {
+   fn advance_frame(&mut self) {
+      self.generation = self.generation.wrapping_add(1);
+      let before = self.generation.wrapping_sub(1);
+      self.held.retain(|_, (holder, _)| match holder {
+         Holder::Frame(at) => *at == before,
+         Holder::Modal | Holder::Panel(_) => true,
+      });
+   }
 }
 
 static MODAL_ACTIONS: LazyLock<Mutex<ModalActions>> = LazyLock::new(|| {
@@ -1748,6 +1781,7 @@ static MODAL_ACTIONS: LazyLock<Mutex<ModalActions>> = LazyLock::new(|| {
       next:       0,
       generation: 0,
       drawn_from: HashMap::new(),
+      selects:    HashMap::new(),
       held:       HashMap::new(),
    })
 });
@@ -1767,12 +1801,7 @@ fn start_frame() {
       return;
    }
    let mut actions = modal_actions();
-   actions.generation = actions.generation.wrapping_add(1);
-   let before = actions.generation.wrapping_sub(1);
-   actions.held.retain(|_, (holder, _)| match holder {
-      Holder::Frame(at) => *at == before,
-      Holder::Panel(_) => true,
-   });
+   actions.advance_frame();
    drop(actions);
    // Every frame that could still hold a freed box has finished drawing.
    let fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1808,9 +1837,16 @@ pub fn begin_panel_actions(panel: u64) {
    let mut actions = modal_actions();
    let from = actions.next;
    if let Some(old) = actions.drawn_from.insert(panel, from) {
-      actions
-         .held
-         .retain(|&id, (holder, _)| !matches!(holder, Holder::Panel(of) if *of == panel) || id >= old);
+      let selects: Vec<u64> = actions
+         .selects
+         .iter()
+         .filter_map(|(&(of, _), &(_, id))| (of == Some(panel)).then_some(id))
+         .collect();
+      actions.held.retain(|&id, (holder, _)| {
+         !matches!(holder, Holder::Panel(of) if *of == panel)
+            || id >= old
+            || selects.contains(&id)
+      });
    }
 }
 
@@ -1827,10 +1863,17 @@ pub fn retain_panel_actions(open: &[u64]) {
 fn retain_panel_actions_where(keep: impl Fn(u64) -> bool) {
    let mut actions = modal_actions();
    actions.drawn_from.retain(|&panel, _| keep(panel));
+   actions.selects.retain(|(panel, _), _| panel.is_none_or(&keep));
    actions.held.retain(|_, (holder, _)| match holder {
       Holder::Panel(panel) => keep(*panel),
-      Holder::Frame(_) => true,
+      Holder::Frame(_) | Holder::Modal => true,
    });
+}
+
+fn clear_modal_selects() {
+   let mut actions = modal_actions();
+   actions.selects.retain(|(panel, _), _| panel.is_some());
+   actions.held.retain(|_, (holder, _)| !matches!(holder, Holder::Modal));
 }
 
 fn register_modal_action(action: ModalAction) -> u64 {
@@ -1846,6 +1889,42 @@ fn register_modal_action(action: ModalAction) -> u64 {
    id
 }
 
+/// Tells a control's options apart, so a popup opened on other options never
+/// picks from these.
+fn select_fingerprint<'a>(items: impl IntoIterator<Item = (&'a str, &'a str)>) -> u64 {
+   use std::hash::{
+      Hash,
+      Hasher,
+   };
+   let mut hasher = std::hash::DefaultHasher::new();
+   items.into_iter().for_each(|item| item.hash(&mut hasher));
+   hasher.finish()
+}
+
+fn register_select_action(select_id: &str, fingerprint: u64, presses: Vec<OnPress>) -> u64 {
+   let panel = ACTION_PAGE
+      .with(Cell::get)
+      .filter(|page| page & OUTSIDE_MODAL != 0)
+      .map(|page| page & !OUTSIDE_MODAL);
+   let mut actions = modal_actions();
+   let key = (panel, select_id.to_owned());
+   let id = match actions.selects.get(&key).copied() {
+      Some((prev_fp, id)) if prev_fp == fingerprint => id,
+      old => {
+         if let Some((_, old_id)) = old {
+            actions.held.remove(&old_id);
+         }
+         let id = actions.next;
+         actions.next = id.wrapping_add(1);
+         actions.selects.insert(key, (fingerprint, id));
+         id
+      },
+   };
+   let holder = panel.map_or(Holder::Modal, Holder::Panel);
+   actions.held.insert(id, (holder, ModalAction::Select(presses)));
+   id
+}
+
 fn lookup_modal_action(id: u64) -> Option<ModalAction> {
    modal_actions().held.get(&id).map(|(_, action)| action.clone())
 }
@@ -1854,7 +1933,7 @@ fn lookup_modal_action(id: u64) -> Option<ModalAction> {
 /// thumb is settling. Both follow the OS pointer between frames, so frames
 /// have to keep coming while one is.
 pub fn drag_live() -> bool {
-   crate::floating_panels::dragging() || crate::slider::held()
+   crate::floating_panels::dragging() || crate::slider::held() || crate::dm_list::dragging()
 }
 
 // ---------------------------------------------------------------------------
@@ -2213,11 +2292,17 @@ unsafe fn modal_select_callback(
       // `SharedString` Discord lends for this call.
       let (id, value) = unsafe { (*self_ptr, gpui::shared_str(value)) };
       let Some(ModalAction::Select(options)) = lookup_modal_action(id) else {
+         log::warn!("desktop modal: select callback missed action {id} (value={value:?})");
          return;
       };
-      if let Some(pick) = value.and_then(|at| options.get(at.parse::<usize>().ok()?).cloned()) {
-         page_work(move || pick());
-      }
+      let Some(pick) = value
+         .as_deref()
+         .and_then(|at| options.get(at.parse::<usize>().ok()?).cloned())
+      else {
+         log::warn!("desktop modal: select callback missed action {id} (value={value:?})");
+         return;
+      };
+      page_work(move || pick());
    });
 }
 
@@ -2258,21 +2343,65 @@ pub fn submit_on_enter(app: *mut c_void) -> bool {
       Some(ActiveModal::InstallUrl(inst)) if !matches!(inst.status, FieldStatus::Working(_)) => {
          ModalAction::SubmitInstallUrl
       },
-      Some(ActiveModal::Page { spec, .. }) if !spec.sections.iter().any(multiline) => {
-         let Some(primary) = spec.sections.iter().find_map(|section| {
-            match section {
-               ModalSection::Footer(buttons) => buttons.iter().find(|button| button.primary),
-               _ => None,
+      Some(ActiveModal::Page { id, spec }) if !spec.sections.iter().any(multiline) => {
+         if let Some((key, _)) = secret_editor(spec) {
+            ModalAction::Secret(*id, key.to_owned(), SecretAction::Save)
+         } else {
+            let footer = spec.sections.iter().find_map(|section| {
+               match section {
+                  ModalSection::Footer(buttons) => buttons.iter().find(|button| button.primary),
+                  _ => None,
+               }
+            });
+            if let Some(primary) = footer {
+               ModalAction::PageButton(Arc::clone(&primary.on_press))
+            } else {
+               // A dialog that keeps its main action beside its field, as a
+               // form does, still sends on Enter.
+               let Some((key, on_event)) = spec.sections.iter().find_map(|section| {
+                  match section {
+                     ModalSection::Tree { root, on_event, .. } => {
+                        Some((only_primary(root)?, Arc::clone(on_event)))
+                     },
+                     _ => None,
+                  }
+               }) else {
+                  return false;
+               };
+               ModalAction::PageButton(Arc::new(move || on_event(PageEvent::Pressed(key))))
             }
-         }) else {
-            return false;
-         };
-         ModalAction::PageButton(Arc::clone(&primary.on_press))
+         }
       },
       _ => return false,
    };
    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_action(action, app)));
    true
+}
+
+/// The key of the one enabled primary button under `root`, if it has exactly
+/// one.
+#[cfg_attr(
+   not(any(x86_desktop, target_os = "macos")),
+   expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
+)]
+fn only_primary(root: &PageNode) -> Option<u32> {
+   let mut found = None;
+   let mut stack = vec![root];
+   while let Some(node) = stack.pop() {
+      if matches!(
+         node.kind,
+         PageKind::Button {
+            style: ButtonStyle::Primary,
+            disabled: false,
+            ..
+         }
+      ) && found.replace(node.key).is_some()
+      {
+         return None;
+      }
+      stack.extend(&node.children);
+   }
+   found
 }
 
 /// Whether `section` holds a multiline field.
@@ -2296,6 +2425,7 @@ fn multiline(section: &ModalSection) -> bool {
 fn run_action(action: ModalAction, app: *mut c_void) {
    match action {
       ModalAction::Close => close_active(),
+      ModalAction::Secret(page, key, action) => edit_secret(page, &key, action, app),
       ModalAction::PageButton(cb) => page_work(move || cb()),
       ModalAction::Switch(_) | ModalAction::Select(_) | ModalAction::Thumb(_) => {},
       ModalAction::CopyCode => {
@@ -2326,10 +2456,6 @@ fn run_action(action: ModalAction, app: *mut c_void) {
          };
          match target {
             FieldTarget::Install => {},
-            FieldTarget::Setting(field) => {
-               save_setting(app, &field);
-               return;
-            },
             FieldTarget::Prompt(prompt) => {
                let Some(raw) = read_field(app, FieldSlot::Url) else {
                   set_install_status(FieldStatus::Failed(
@@ -2466,6 +2592,7 @@ pub fn rendered() -> bool {
 }
 
 fn set_active(modal: ActiveModal) {
+   clear_modal_selects();
    let mut guard = active_modal();
    guard.open(modal, Instant::now());
    drop(guard);
@@ -2605,7 +2732,7 @@ fn uncover(closing: &ActiveModal) -> Option<ActiveModal> {
 
 /// Swaps the sections of page `id`, on screen or under a choose dialog.
 /// False when that page is gone.
-pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
+pub fn replace_page(id: u64, mut spec: PageModalSpec) -> bool {
    let mut guard = active_modal();
    let slot = match guard.active.as_mut() {
       Some(
@@ -2617,6 +2744,17 @@ pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
       ) if *cur == id => spec,
       _ => return false,
    };
+   // Keep a draft through a switch press or an async settings redefinition.
+   if let Some((key, pending)) = secret_editor(slot) {
+      for section in &mut spec.sections {
+         if let ModalSection::Secret { field, editor, .. } = section
+            && field.key == key
+         {
+            *editor = Some(Arc::clone(pending));
+            break;
+         }
+      }
+   }
    *slot = spec;
    drop(guard);
    refresh_overlays();
@@ -2673,18 +2811,6 @@ pub fn open_install_url() {
    }));
 }
 
-/// Opens the one-line field on a plugin's secret setting.
-pub fn open_setting_editor(field: SettingField) {
-   resolve_pending_choice();
-   let under = page_shown();
-   set_active(ActiveModal::InstallUrl(InstallUrlModal {
-      pending_init: Some(String::new()),
-      target: FieldTarget::Setting(field),
-      status: FieldStatus::Idle,
-      under,
-   }));
-}
-
 /// The page on screen, which a field opened over it returns to.
 fn page_shown() -> Option<(u64, PageModalSpec)> {
    match active_modal().active.as_ref() {
@@ -2705,24 +2831,87 @@ pub fn open_prompt(prompt: Prompt) {
    }));
 }
 
-/// Stores the field's text as `field`'s value and closes the modal, or says
-/// why it can't.
-fn save_setting(app: *mut c_void, field: &SettingField) {
-   let Some(raw) = read_field(app, FieldSlot::Url) else {
-      set_install_status(FieldStatus::Failed(
-         i18n::t("Could not read the text field").to_owned(),
-      ));
+#[derive(Clone, Copy)]
+enum SecretAction {
+   Edit,
+   Save,
+   Cancel,
+   Clear,
+}
+
+fn secret_editor(spec: &PageModalSpec) -> Option<(&str, &Arc<AtomicBool>)> {
+   spec.sections.iter().find_map(|section| {
+      match section {
+         ModalSection::Secret {
+            field,
+            editor: Some(pending),
+            ..
+         } => Some((field.key.as_str(), pending)),
+         _ => None,
+      }
+   })
+}
+
+fn edit_secret(page: u64, key: &str, action: SecretAction, app: *mut c_void) {
+   let mut guard = active_modal();
+   let Some(ActiveModal::Page { id, spec }) = guard.active.as_mut() else {
       return;
    };
-   phoenix_runtime::set_setting(
-      &field.plugin,
-      &field.key,
-      phoenix_runtime::Chosen::Text(raw.trim().to_owned()),
-   );
-   close_active();
-   if let Some(then) = field.then.clone() {
-      page_work(move || then());
+   if *id != page {
+      return;
    }
+   let Some((field, editor)) = spec.sections.iter().find_map(|section| {
+      match section {
+         ModalSection::Secret { field, editor, .. } if field.key == key => {
+            Some((field.clone(), editor))
+         },
+         _ => None,
+      }
+   }) else {
+      return;
+   };
+   let value = match action {
+      SecretAction::Edit | SecretAction::Cancel => None,
+      SecretAction::Clear => Some(String::new()),
+      SecretAction::Save => {
+         if editor
+            .as_ref()
+            .is_none_or(|pending| pending.load(Ordering::Acquire))
+         {
+            return;
+         }
+         drop(guard);
+         let Some(text) = read_field(app, FieldSlot::Secret) else {
+            phoenix_ui_desktop::toast(i18n::t("Could not read the text field"));
+            return;
+         };
+         guard = active_modal();
+         Some(text.trim().to_owned())
+      },
+   };
+   // Only one row can use the private field entity at a time.
+   if let Some(ActiveModal::Page { id, spec }) = guard.active.as_mut()
+      && *id == page
+   {
+      let mut next = matches!(action, SecretAction::Edit).then(|| Arc::new(AtomicBool::new(true)));
+      for section in &mut spec.sections {
+         if let ModalSection::Secret { field, editor, .. } = section {
+            *editor = if field.key == key { next.take() } else { None };
+         }
+      }
+   }
+   drop(guard);
+   if let Some(value) = value {
+      page_work(move || {
+         phoenix_runtime::set_setting(
+            &field.plugin,
+            &field.key,
+            phoenix_runtime::Chosen::Text(value),
+         );
+         (field.then)();
+      });
+   }
+   refresh_overlays();
 }
 
 fn close_active() {
@@ -2735,6 +2924,7 @@ fn close_active() {
    }
    let changed = guard.close(Instant::now());
    drop(guard);
+   clear_modal_selects();
    if changed {
       refresh_overlays();
    }
@@ -3531,11 +3721,14 @@ unsafe extern "C" fn overlay_render_detour(
       return out;
    }
    gpui::with_app(app, || {
-      start_frame();
+      if !IN_SETTINGS.load(Ordering::Acquire) || !MODAL_OPEN.load(Ordering::Acquire) {
+         start_frame();
+      }
       // Before the page is built, so this frame draws where the pointer is.
       let sliding = crate::slider::step();
+      let dm_dragging = crate::dm_list::step_drag();
       push_modal(sret, window, cx);
-      if sliding {
+      if sliding || dm_dragging {
          schedule_next_frame(window, app);
       }
       if !sret.is_null() {
@@ -3612,6 +3805,7 @@ fn settings_drawn_recently() -> bool {
 fn push_modal(sret: *mut RawVecAny, window: *mut c_void, cx: *mut c_void) {
    if !MODAL_OPEN.load(Ordering::Acquire) {
       IN_SETTINGS.store(false, Ordering::Release);
+      clear_modal_selects();
       // Nothing draws a queued page's keys in this state, and no modal
       // frame comes to free them, so the GPUI thread hands them back here.
       flush_recycles();
@@ -3769,7 +3963,6 @@ pub fn supports_div_id() -> bool {
 }
 
 /// Assigns a stable GPUI element ID so it can keep interaction state across frames.
-#[cfg(x86_desktop)]
 pub fn set_div_id(div: &mut RawDiv, id: &str) -> bool {
    let Some(symbols) = MODAL_SYM.get() else {
       return false;
@@ -3844,7 +4037,12 @@ fn mono_div(mut any: RawAnyElement, argb: u32) -> Option<RawDiv> {
 /// A plugin's image from `url`, `width` by `height` pixels.
 fn image_div(url: &str, width: u32, height: u32) -> Option<RawDiv> {
    let px = |len: u32| f32::from(u16::try_from(len).unwrap_or(u16::MAX));
-   let mut image = gpui::image_any(url, px(width), px(height), 0.0)?;
+   let radius = match url.strip_prefix("https://cdn.discordapp.com/") {
+      Some(path) if width == height && path.starts_with("icons/") => px(width) * 0.3,
+      Some(path) if width == height && path.contains("avatars/") => px(width) * 0.5,
+      _ => 0.0,
+   };
+   let mut image = gpui::image_any(url, px(width), px(height), radius)?;
    let mut wrap = gpui::raw_div()?;
    gpui::push_any(&mut wrap, &mut image).then_some(wrap)
 }
@@ -4185,9 +4383,56 @@ fn build_page_body(
 ) -> Option<RawDiv> {
    let mut body = gpui::v_stack(14.0)?;
    gpui::style_div(&mut body, |s| s.length(s.at.size[0], W_FULL));
+   let mut settings_start = None;
    for (sec_idx, section) in spec.sections.iter().enumerate() {
+      if settings_start.is_some_and(|first| sec_idx > first) {
+         let mut divider = gpui::raw_div()?;
+         gpui::style_div(&mut divider, |s| {
+            s.length(s.at.size[1], gpui_px(1.0));
+            s.solid_background(crate::mana_theme::color_to_hsla(
+               crate::mana_theme::sunbird_palette().border,
+               Some(0.35),
+            ));
+         });
+         body = gpui::push_div(body, divider);
+      }
       let frame = spec.frames.get(sec_idx).copied().unwrap_or_default();
       match section {
+         ModalSection::Settings => {
+            settings_start = Some(sec_idx + 1);
+            body = gpui::push_div(body, gpui::text_block(i18n::t("Settings"), "")?);
+         },
+         ModalSection::SettingAction {
+            label,
+            description,
+            button,
+         } => {
+            let control = push_modal_button(
+               gpui::h_row(0.0, false)?,
+               &format!("sunbird-setting-{sec_idx}"),
+               &button.label,
+               if button.danger {
+                  BtnVariant::Critical
+               } else {
+                  BtnVariant::Secondary
+               },
+               BtnSize::Small,
+               ModalAction::PageButton(Arc::clone(&button.on_press)),
+            );
+            body = gpui::push_div(body, setting_row(label, description.as_deref(), control)?);
+         },
+         ModalSection::Secret {
+            field,
+            description,
+            set,
+            editor,
+         } => {
+            let control = secret_control(page, &field.key, *set, editor.as_deref(), app, window)?;
+            body = gpui::push_div(
+               body,
+               setting_row(&field.title, description.as_deref(), control)?,
+            );
+         },
          ModalSection::Buttons { title, buttons } => {
             let mut block = titled_block(8.0, None, title.as_deref())?;
             let mut row = gpui::h_row(8.0, frame.align == SectionAlign::Spread)?;
@@ -4349,7 +4594,11 @@ fn build_page_body(
             toggle,
             options,
          } => {
-            let mut block = titled_block(6.0, Some(label), description.as_deref())?;
+            let mut block = if settings_start.is_some() {
+               setting_column(0.38)?
+            } else {
+               titled_block(6.0, Some(label), description.as_deref())?
+            };
             crate::floating_panels::leave_press_to_control(&mut block);
             let select = Select {
                id,
@@ -4358,8 +4607,13 @@ fn build_page_body(
                checks: *checks,
                toggle,
                options,
+               values: None,
             };
-            body = push_section(body, select.push(block), frame);
+            let mut block = select.push(block, settings_start.is_some());
+            if settings_start.is_some() {
+               block = setting_row(label, description.as_deref(), block)?;
+            }
+            body = push_section(body, block, frame);
          },
          ModalSection::Keybind {
             label,
@@ -4369,7 +4623,6 @@ fn build_page_body(
             on_edit,
             on_reset,
          } => {
-            let block = titled_block(6.0, Some(label), description.as_deref())?;
             let keybind = Keybind {
                id: sec_idx,
                keys,
@@ -4377,7 +4630,8 @@ fn build_page_body(
                on_edit,
                on_reset: on_reset.as_ref(),
             };
-            body = gpui::push_div(body, gpui::push_div(block, keybind.build()?));
+            let field = gpui::push_div(setting_column(0.5)?, keybind.build()?);
+            body = gpui::push_div(body, setting_row(label, description.as_deref(), field)?);
          },
          ModalSection::Field {
             id,
@@ -4395,7 +4649,18 @@ fn build_page_body(
                multiline: *multiline,
                on_change,
             };
-            let block = field_block(window, app, label, description.as_deref(), &field)?;
+            let block = if settings_start.is_some() {
+               let input = field_block(
+                  window,
+                  app,
+                  setting_column(if *multiline { 0.5 } else { 0.38 })?,
+                  &field,
+               )?;
+               setting_row(label, description.as_deref(), input)?
+            } else {
+               let block = titled_block(6.0, Some(label), description.as_deref())?;
+               field_block(window, app, block, &field)?
+            };
             body = push_section(body, block, frame);
          },
          ModalSection::Tree {
@@ -4420,6 +4685,111 @@ fn build_page_body(
       }
    }
    Some(body)
+}
+
+fn setting_column(width: f32) -> Option<RawDiv> {
+   let mut column = gpui::v_stack(6.0)?;
+   gpui::style_div(&mut column, |s| {
+      s.length(s.at.size[0], gpui::fraction(width));
+   });
+   Some(column)
+}
+
+fn setting_row(label: &str, description: Option<&str>, mut control: RawDiv) -> Option<RawDiv> {
+   let mut row = gpui::h_row(16.0, true)?;
+   gpui::style_div(&mut row, |s| s.length(s.at.size[0], W_FULL));
+   let mut text = gpui::text_block(label, description.unwrap_or_default())?;
+   gpui::style_div(&mut text, |s| s.length(s.at.min_size[0], gpui_px(0.0)));
+   gpui::style_div(&mut control, |s| s.float(s.at.flex_shrink, 0.0));
+   Some(gpui::push_div(gpui::push_div(row, text), control))
+}
+
+fn secret_control(
+   page: u64,
+   key: &str,
+   set: bool,
+   editor: Option<&AtomicBool>,
+   app: *mut c_void,
+   window: *mut c_void,
+) -> Option<RawDiv> {
+   let mut row = gpui::h_row(10.0, false)?;
+   let button = |row, label, variant, action| {
+      push_modal_button(
+         row,
+         &format!("sunbird-secret-{key}-{label}"),
+         i18n::t(label),
+         variant,
+         BtnSize::Small,
+         ModalAction::Secret(page, key.to_owned(), action),
+      )
+   };
+   if let Some(pending) = editor {
+      if let Some(input) = masked_input(app, window, pending) {
+         row = gpui::push_div(row, input);
+         row = button(row, "Save", BtnVariant::Primary, SecretAction::Save);
+      } else {
+         row = gpui::push_div(
+            row,
+            plain_text_div(i18n::t("Input unavailable"), Some(col_error()), 13.0)?,
+         );
+      }
+      row = button(row, "Cancel", BtnVariant::Secondary, SecretAction::Cancel);
+   } else {
+      let status = i18n::t(if set { "Set" } else { "Not set" });
+      row = gpui::push_div(row, plain_text_div(status, Some(col_muted()), 14.0)?);
+      row = button(row, "Edit", BtnVariant::Secondary, SecretAction::Edit);
+   }
+   if set {
+      row = button(row, "Clear", BtnVariant::Critical, SecretAction::Clear);
+   }
+   Some(row)
+}
+
+/// Keep the native input for keyboard, paste and selection, but paint only a
+/// mask. Neither the saved value nor a draft goes through page field callbacks.
+fn masked_input(app: *mut c_void, window: *mut c_void, pending: &AtomicBool) -> Option<RawDiv> {
+   let tf = FIELD_SYM.get()?;
+   // SAFETY: called on the GPUI render thread with the live window and app.
+   let entity = unsafe { ensure_field_entity(app, window, FieldSlot::Secret, "") }?;
+   let blank = pending.swap(false, Ordering::AcqRel);
+   if blank {
+      // SAFETY: the private entity is live and not leased during this render.
+      unsafe { set_field_text(app, window, &entity, "") };
+   }
+   let count = if blank {
+      0
+   } else {
+      read_field(app, FieldSlot::Secret)?.chars().take(16).count()
+   };
+   let pal = crate::mana_theme::sunbird_palette();
+   let mut field = gpui::h_row(0.0, false)?;
+   gpui::style_div(&mut field, |s| {
+      s.length(s.at.size[0], gpui_px(180.0));
+      s.length(s.at.size[1], gpui_px(38.0));
+      s.length(s.at.padding[3], gpui_px(10.0));
+      s.lengths(&s.at.corner_radii, gpui_px(8.0));
+      s.lengths(&s.at.border_widths, gpui_px(1.0));
+      s.hsla(
+         s.at.border_color,
+         crate::mana_theme::color_to_hsla(pal.border, Some(0.7)),
+      );
+      s.solid_background(crate::mana_theme::color_to_hsla(pal.bg_code, Some(0.55)));
+   });
+   let hint = if count == 0 {
+      plain_text_div(i18n::t("Enter a new value"), Some(col_muted()), 14.0)?
+   } else {
+      plain_text_div(&"\u{2022}".repeat(count), None, 14.0)?
+   };
+   field = gpui::push_div(field, hint);
+   let mut input = gpui::raw_div()?;
+   gpui::style_div(&mut input, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+      s.float(s.at.opacity, 0.0);
+   });
+   // SAFETY: this is the live, single-line entity initialized above.
+   let mut element = unsafe { field_element(tf, entity, None, "") };
+   gpui::push_any(&mut input, &mut element).then(|| gpui::push_div(field, input))
 }
 
 /// A [`ModalSection::Keybind`]'s box.
@@ -4452,7 +4822,7 @@ impl Keybind<'_> {
       });
       let (shown, color) = if self.recording {
          (
-            "Recording...".to_owned(),
+            i18n::t("Recording...").to_owned(),
             Some(crate::mana_theme::color_to_argb(pal.danger)),
          )
       } else {
@@ -4466,16 +4836,16 @@ impl Keybind<'_> {
          buttons = push_modal_button(
             buttons,
             &format!("sunbird-keybind-{}-reset", self.id),
-            "Reset",
+            i18n::t("Reset"),
             BtnVariant::Secondary,
             BtnSize::Small,
             ModalAction::PageButton(Arc::clone(on_reset)),
          );
       }
       let (label, variant) = if self.recording {
-         ("Stop Recording", BtnVariant::Critical)
+         (i18n::t("Stop Recording"), BtnVariant::Critical)
       } else {
-         ("Edit Keybind", BtnVariant::Secondary)
+         (i18n::t("Edit Keybind"), BtnVariant::Secondary)
       };
       buttons = push_modal_button(
          buttons,
@@ -4500,17 +4870,22 @@ struct Select<'a> {
    checks:  bool,
    toggle:  &'a OnPress,
    options: &'a [(String, bool, OnPress)],
+   values:  Option<&'a [&'a str]>,
 }
 
 impl Select<'_> {
    /// `block` with the select at its end.
-   fn push(&self, mut block: RawDiv) -> RawDiv {
+   fn push(&self, mut block: RawDiv, in_column: bool) -> RawDiv {
       let options = self.options;
       if !self.checks && gpui::supports_push_any() {
          let labels: Vec<&str> = options.iter().map(|(label, ..)| label.as_str()).collect();
          let picked = options.iter().position(|(_, chosen, _)| *chosen);
          let presses = options.iter().map(|(.., press)| Arc::clone(press)).collect();
-         let action = register_modal_action(ModalAction::Select(presses));
+         let fingerprint = self.values.map_or_else(
+            || select_fingerprint(labels.iter().map(|&label| (label, label))),
+            |values| select_fingerprint(values.iter().copied().zip(labels.iter().copied())),
+         );
+         let action = register_select_action(self.id, fingerprint, presses);
          if let Some(mut select) =
             gpui::native_select(self.id, &labels, picked, &raw const MODAL_SELECT_VTBL, action)
             && gpui::push_any(&mut block, &mut select)
@@ -4536,9 +4911,13 @@ impl Select<'_> {
       if let Some((picker, menu)) =
          gpui::dropdown(self.chosen, self.open, &labels, self.checks, pressable)
       {
-         block = gpui::push_div(block, picker);
-         if let Some(menu) = menu {
-            block = gpui::push_div(block, menu);
+         // The fallback dropdown normally takes half a page. A settings
+         // row has already reserved just the control column for it.
+         for mut part in std::iter::once(picker).chain(menu) {
+            if in_column {
+               gpui::style_div(&mut part, |s| s.length(s.at.size[0], W_FULL));
+            }
+            block = gpui::push_div(block, part);
          }
       }
       block
@@ -4657,7 +5036,15 @@ fn icon_button(
       (Some(BtnSize::Medium), true) => (10.0, 9.0, 18.0, 14.0),
    };
    gpui::style_div(&mut row, |s| {
-      s.pad_xy(pad_x, pad_y);
+      if size.is_some() && style == ButtonStyle::Pill && path.is_none() {
+         const JUSTIFY_CENTER: u8 = 4;
+         s.pad_xy(8.0, 0.0);
+         s.length(s.at.min_size[0], gpui_px(30.0));
+         s.length(s.at.size[1], gpui_px(30.0));
+         s.set(s.at.justify_content, JUSTIFY_CENTER);
+      } else {
+         s.pad_xy(pad_x, pad_y);
+      }
       s.float(s.at.flex_shrink, 0.0);
       if disabled {
          s.float(s.at.opacity, 0.5);
@@ -4689,8 +5076,7 @@ fn icon_button(
             return None;
          }
       },
-      // Only the compact button stands without an icon.
-      None if size.is_some() => return None,
+      None if size.is_some() && style != ButtonStyle::Pill => return None,
       None => {},
    }
    if !icon_only && let Some(line) = gpui::text_line(label, text, label_px, Some(500.0)) {
@@ -4721,10 +5107,91 @@ impl Tree<'_> {
       div
    }
 
+   #[cfg(x86_desktop)]
+   fn hover_row(&self, node: &PageNode) -> Option<RawDiv> {
+      let (content, actions) = node.children.split_first()?;
+      let mut row = gpui::v_stack(0.0)?;
+      gpui::style_div(&mut row, |s| {
+         s.length(s.at.size[0], W_FULL);
+         s.pad_xy(8.0, 6.0);
+         s.float(s.at.flex_shrink, 0.0);
+      });
+      row = gpui::push_div(row, self.build(content)?);
+      if actions.is_empty() {
+         return Some(row);
+      }
+      let pal = crate::mana_theme::sunbird_palette();
+      // Discord's message toolbar: a strip of icon buttons, each lit on
+      // hover. Drawn from the dialog's own background and text, since a
+      // theme's border colour can be anything.
+      let mut tools = gpui::h_row(0.0, false)?;
+      gpui::style_div(&mut tools, |s| {
+         s.set(s.at.position, POSITION_ABSOLUTE);
+         s.length(s.at.inset[0], gpui_px(6.0));
+         s.length(s.at.inset[1], gpui_px(64.0));
+         s.lengths(&s.at.padding, gpui_px(2.0));
+         s.lengths(&s.at.corner_radii, gpui_px(8.0));
+         s.solid_background(crate::mana_theme::color_to_hsla(pal.bg_surface, Some(1.0)));
+         s.lengths(&s.at.border_widths, gpui_px(1.0));
+         s.hsla(s.at.border_color, crate::mana_theme::color_to_hsla(pal.text, Some(0.08)));
+      });
+      for action in actions {
+         let Some(button) = self.build(action) else {
+            continue;
+         };
+         let mut cell = gpui::h_row(0.0, false)?;
+         gpui::style_div(&mut cell, |s| {
+            s.lengths(&s.at.corner_radii, gpui_px(6.0));
+         });
+         gpui::hover_style(&mut cell, &format!("{}-tool", self.id(action)), |s| {
+            s.solid_background(crate::mana_theme::color_to_hsla(pal.text, Some(0.1)));
+         });
+         tools = gpui::push_div(tools, gpui::push_div(cell, button));
+      }
+      // Hover the whole row, including the controls, without fading its content.
+      let mut layer = gpui::raw_div()?;
+      gpui::style_div(&mut layer, |s| {
+         s.set(s.at.position, POSITION_ABSOLUTE);
+         s.lengths(&s.at.inset, gpui_px(0.0));
+         s.lengths(&s.at.corner_radii, gpui_px(6.0));
+         s.float(s.at.opacity, 0.0);
+         s.solid_background(crate::mana_theme::color_to_hsla(pal.border, Some(0.22)));
+      });
+      gpui::hover_style(&mut layer, &self.id(node), |s| s.float(s.at.opacity, 1.0));
+      Some(gpui::push_div(row, gpui::push_div(layer, tools)))
+   }
+
+   fn badged_image(&self, image: &PageNode, color: u32) -> Option<RawDiv> {
+      let wrap = self.build(image)?;
+      let mut ring = gpui::raw_div()?;
+      let mut dot = gpui::raw_div()?;
+      let bg = crate::mana_theme::sunbird_palette().bg_surface;
+      gpui::style_div(&mut ring, |s| {
+         s.set(s.at.position, POSITION_ABSOLUTE);
+         s.lengths(&[s.at.inset[1], s.at.inset[2]], gpui_px(-1.0));
+         s.lengths(&s.at.corner_radii, gpui_px(7.0));
+         s.pad_xy(2.0, 2.0);
+         s.solid_background(crate::mana_theme::color_to_hsla(bg, Some(1.0)));
+      });
+      gpui::style_div(&mut dot, |s| {
+         s.lengths(&s.at.size, gpui_px(10.0));
+         s.lengths(&s.at.corner_radii, gpui_px(5.0));
+         s.solid_background(argb_to_hsla(0xFF00_0000 | color));
+      });
+      Some(gpui::push_div(wrap, gpui::push_div(ring, dot)))
+   }
+
    #[expect(clippy::too_many_lines, reason = "one arm per node kind")]
    fn build(&self, node: &PageNode) -> Option<RawDiv> {
       match &node.kind {
          PageKind::Row { gap, align, wrap } => {
+            if let [image, badge] = node.children.as_slice()
+               && matches!(image.kind, PageKind::Image { .. })
+               && let PageKind::Badge { text, color: Some(color) } = &badge.kind
+               && text.is_empty()
+            {
+               return self.badged_image(image, *color);
+            }
             let mut row = gpui::h_row(gap.px(), false)?;
             gpui::style_div(&mut row, |s| {
                s.set(s.at.align_items, align_items(*align));
@@ -4736,6 +5203,8 @@ impl Tree<'_> {
             let mut column = gpui::v_stack(gap.px())?;
             gpui::style_div(&mut column, |s| {
                s.length(s.at.size[0], W_FULL);
+               // Let text wrap in the space left by a row's trailing controls.
+               s.length(s.at.min_size[0], gpui_px(0.0));
                s.set(s.at.align_items, align_items(*align));
             });
             Some(self.children(column, node))
@@ -4781,7 +5250,7 @@ impl Tree<'_> {
             if *style == ButtonStyle::Ghost && icon.is_none() && !self.compact {
                return self.list_row(node, label, *active, *disabled);
             }
-            let drawn = (self.compact || icon.is_some())
+            let drawn = (self.compact || icon.is_some() || *style == ButtonStyle::Pill)
                .then(|| {
                   let on_event = Arc::clone(self.on_event);
                   let key = node.key;
@@ -4796,7 +5265,15 @@ impl Tree<'_> {
                   )
                })
                .flatten();
-            drawn.or_else(|| self.button(node, label, *style, *active, *disabled))
+            if let Some(cell) = drawn {
+               if *style == ButtonStyle::Icon && !label.is_empty() && !self.compact {
+                  let mut wrap = gpui::raw_div()?;
+                  let mut tip = crate::composer::buttons::with_tooltip(cell, &self.id(node), label)?;
+                  return gpui::push_any(&mut wrap, &mut tip).then_some(wrap);
+               }
+               return Some(cell);
+            }
+            self.button(node, label, *style, *active, *disabled)
          },
          PageKind::Input {
             text,
@@ -4860,7 +5337,8 @@ impl Tree<'_> {
             let picked = entries
                .iter()
                .position(|entry| selected.as_deref() == Some(entry.value.as_str()));
-            let action = register_modal_action(ModalAction::Select(self.picks(node, entries)));
+            let fp = select_fingerprint(entries.iter().map(|e| (e.value.as_str(), e.label.as_str())));
+            let action = register_select_action(&self.id(node), fp, self.picks(node, entries));
             let mut group = gpui::hosted::radio(
                "sunbird-radio",
                self.element_key(node),
@@ -4896,6 +5374,10 @@ impl Tree<'_> {
             let mut row = gpui::h_row(0.0, false)?;
             gpui::push_any(&mut row, &mut badge).then_some(row)
          },
+         #[cfg(x86_desktop)]
+         PageKind::HoverRow => self.hover_row(node),
+         PageKind::Markup(text) => gpui::markup_div(&*crate::markup::prepare_dialog(text)?),
+         PageKind::ServerIcon { guild, size } => crate::server_icon::div(*guild, *size),
          PageKind::Slider {
             min,
             max,
@@ -5080,7 +5562,12 @@ impl Tree<'_> {
       let picked = entries
          .iter()
          .position(|entry| selected == Some(entry.value.as_str()));
-      let action = register_modal_action(ModalAction::Select(self.picks(node, entries)));
+      let fingerprint = select_fingerprint(
+         entries
+            .iter()
+            .map(|entry| (entry.value.as_str(), entry.label.as_str())),
+      );
+      let action = register_select_action(&self.id(node), fingerprint, self.picks(node, entries));
       let mut control = gpui::hosted::segmented(
          &self.id(node),
          &labels,
@@ -5122,6 +5609,7 @@ impl Tree<'_> {
       gpui::style_div(&mut block, |s| s.length(s.at.size[0], W_FULL));
       crate::floating_panels::leave_press_to_control(&mut block);
       let id = self.id(node);
+      let values: Vec<&str> = entries.iter().map(|entry| entry.value.as_str()).collect();
       let select = Select {
          id: &id,
          chosen,
@@ -5129,8 +5617,9 @@ impl Tree<'_> {
          checks: false,
          toggle: &toggle,
          options: &options,
+         values: Some(&values),
       };
-      Some(select.push(block))
+      Some(select.push(block, false))
    }
 
    /// A ghost button as a row of a list like Discord's settings sidebar:
@@ -5157,7 +5646,9 @@ impl Tree<'_> {
             s.solid_background(color(pal.border, Some(0.3)));
          });
       }
-      if let Some(line) = gpui::text_line(label, text, 14.0, Some(500.0)) {
+      if !node.children.is_empty() {
+         row = self.children(row, node);
+      } else if let Some(line) = gpui::text_line(label, text, 14.0, Some(500.0)) {
          row = gpui::push_div(row, line);
       }
       crate::floating_panels::leave_press_to_control(&mut row);
@@ -5580,11 +6071,9 @@ fn titled_block(gap: f32, label: Option<&str>, description: Option<&str>) -> Opt
 fn field_block(
    window: *mut c_void,
    app: *mut c_void,
-   label: &str,
-   description: Option<&str>,
+   mut block: RawDiv,
    field: &PageFieldSpec<'_>,
 ) -> Option<RawDiv> {
-   let mut block = titled_block(6.0, Some(label), description)?;
    // SAFETY: called while the overlay renders on the GPUI main thread, with
    // that frame's live `window` and `app`.
    if let Some(mut element) = unsafe { page_field(window, app, field) } {
@@ -5785,6 +6274,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                _ => None,
             }
          });
+         let mut buttons = buttons.peekable();
+         let has_footer = buttons.peek().is_some();
          let buttons = buttons.flatten().collect::<Vec<_>>();
          let frame = spec.sections.iter().find_map(|section| {
             match section {
@@ -5794,14 +6285,14 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          });
          // A page with a main action closes on Cancel left of it, as Discord's
          // own dialogs do; others close on Close, rightmost. A plugin's dialog
-         // has the footer it built, or Close.
+         // has the footer it built, even when deliberately empty, or Close.
          let dialog = frame.is_none() && buttons.iter().any(|button| button.primary);
-         let close = !dialog && (frame.is_none() || buttons.is_empty());
+         let close = !dialog && (frame.is_none() || !has_footer);
          let mut footer = Vec::new();
          if dialog {
             footer.extend(footer_button(
                "sunbird-modal-close",
-               "Cancel",
+               i18n::t("Cancel"),
                BtnVariant::Secondary,
                ModalAction::Close,
             ));
@@ -5958,7 +6449,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          let footer = [
             footer_button(
                "sunbird-edit-cancel",
-               "Cancel",
+               i18n::t("Cancel"),
                BtnVariant::Secondary,
                ModalAction::Close,
             ),
@@ -5995,7 +6486,6 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             gpui::style_div(b, |s| s.length(s.at.size[0], W_FULL));
             let placeholder = match &inst.target {
                FieldTarget::Install => "https://example.com/plugin.js",
-               FieldTarget::Setting(_) => i18n::t("Leave empty to clear"),
                FieldTarget::Prompt(_) => "",
             };
             if let Some(tf) = FIELD_SYM.get()
@@ -6030,14 +6520,13 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
          }
          let mut footer = Vec::from_iter(footer_button(
             "sunbird-url-cancel",
-            "Cancel",
+            i18n::t("Cancel"),
             BtnVariant::Secondary,
             ModalAction::Close,
          ));
          if !matches!(inst.status, FieldStatus::Working(_)) {
             let submit = match inst.target {
                FieldTarget::Install => i18n::t("Install Plugin"),
-               FieldTarget::Setting(_) => i18n::t("Save"),
                FieldTarget::Prompt(_) => i18n::t("Send"),
             };
             footer.extend(footer_button(
@@ -6048,7 +6537,6 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             ));
          }
          let (title, subtitle) = match &inst.target {
-            FieldTarget::Setting(field) => (field.title.clone(), Some(field.plugin.clone())),
             FieldTarget::Prompt(prompt) => (prompt.title.clone(), None),
             FieldTarget::Install => {
                (
@@ -6297,5 +6785,71 @@ mod tests {
    fn the_caret_counts_tabs_as_drawn() {
       assert_eq!(super::caret_indent("\tconst b = ;", 12), 14);
       assert_eq!(super::caret_indent("x", 1), 0);
+   }
+
+   #[test]
+   fn select_actions_keep_a_stable_id_across_frames_until_cleared() {
+      use std::sync::{
+         Arc,
+         atomic::{
+            AtomicUsize,
+            Ordering,
+         },
+      };
+
+      let first_hits = Arc::new(AtomicUsize::new(0));
+      let first_counter = Arc::clone(&first_hits);
+      let fp = super::select_fingerprint([("recent", "Most recent"), ("custom", "Custom")]);
+      let id = super::register_select_action(
+         "sunbird-set-pin-dms-pinOrder",
+         fp,
+         vec![Arc::new(move || {
+            first_counter.fetch_add(1, Ordering::Relaxed);
+         })],
+      );
+
+      for _ in 0..3 {
+         super::modal_actions().advance_frame();
+      }
+
+      let Some(super::ModalAction::Select(presses)) = super::lookup_modal_action(id) else {
+         panic!("select action should survive frame eviction");
+      };
+      presses[0]();
+      assert_eq!(first_hits.load(Ordering::Relaxed), 1);
+
+      let second_hits = Arc::new(AtomicUsize::new(0));
+      let second_counter = Arc::clone(&second_hits);
+      let same_id = super::register_select_action(
+         "sunbird-set-pin-dms-pinOrder",
+         fp,
+         vec![Arc::new(move || {
+            second_counter.fetch_add(1, Ordering::Relaxed);
+         })],
+      );
+      assert_eq!(same_id, id);
+
+      let Some(super::ModalAction::Select(updated)) = super::lookup_modal_action(id) else {
+         panic!("re-registered select action should remain registered");
+      };
+      updated[0]();
+      assert_eq!(first_hits.load(Ordering::Relaxed), 1);
+      assert_eq!(second_hits.load(Ordering::Relaxed), 1);
+
+      // Reordering or replacing options must allocate a new id and invalidate
+      // the previous id so stale popups cannot invoke the wrong choice.
+      let reordered_fp =
+         super::select_fingerprint([("custom", "Custom"), ("recent", "Most recent")]);
+      let new_id = super::register_select_action(
+         "sunbird-set-pin-dms-pinOrder",
+         reordered_fp,
+         vec![Arc::new(|| {})],
+      );
+      assert_ne!(new_id, id);
+      assert!(super::lookup_modal_action(id).is_none());
+      assert!(super::lookup_modal_action(new_id).is_some());
+
+      super::clear_modal_selects();
+      assert!(super::lookup_modal_action(id).is_none());
    }
 }

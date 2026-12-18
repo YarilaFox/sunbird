@@ -59,7 +59,7 @@ mod general;
 pub mod hosted;
 mod markup;
 mod page;
-mod plugin_page;
+pub mod plugin_page;
 mod plugins;
 mod themes;
 
@@ -293,6 +293,23 @@ pub unsafe fn push_listener(
          }
       },
    }
+}
+
+/// Whether `vec` reads as the `Vec` of two-word boxes a push extends: no more
+/// items than room, a capacity whose bytes fit an allocation, and a buffer
+/// aligned for them (dangling while it holds none). A push past a capacity it
+/// trusts writes outside the buffer.
+pub fn holds_listeners(vec: *const u8) -> bool {
+   // SAFETY: `vec` points into the live `Interactivity` the caller read it
+   // from, at a `[cap, ptr, len]` the locator found there.
+   let held = unsafe { vec.cast::<crate::discord::RawVec>().read_unaligned() };
+   held.len <= held.cap
+      && held
+         .cap
+         .checked_mul(2 * size_of::<usize>())
+         .is_some_and(|bytes| isize::try_from(bytes).is_ok())
+      && !held.ptr.is_null()
+      && held.ptr.addr().is_multiple_of(align_of::<usize>())
 }
 
 pub type RawDiv = Scratch<{ layout::DIV_CAP }>;
@@ -692,7 +709,6 @@ enum Action {
    InstallFromFile,
    ExportPlugins,
    ImportPlugins,
-   UninstallPlugin(String),
    InstallCatalog(String),
    /// A plugin a repository lists: the repository's index URL and the name.
    InstallFromRepo(String, String),
@@ -990,11 +1006,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ImportPlugins => {
             std::thread::spawn(plugins::import_list);
          },
-         Action::UninstallPlugin(name) => {
-            if let Err(err) = phoenix_runtime::uninstall(&name) {
-               log::warn!("sunbird settings: uninstall {name}: {err}");
-            }
-         },
          Action::ImportThemeFile => themes::import_file(),
          Action::ImportThemeUrl => themes::import_url(),
          Action::DeleteTheme(file) => themes::confirm_delete(file),
@@ -1270,6 +1281,21 @@ impl Style {
          // `div_style_mut` returned, and the write is inside it.
          unsafe { self.ptr.add(field).cast::<T>().write_unaligned(value) };
       }
+   }
+
+   /// The `T` at `field`, as the `Div` has it.
+   pub fn read<T: Copy>(&self, field: usize) -> Option<T> {
+      (field + size_of::<T>() <= self.at.bytes).then(|| {
+         // SAFETY: `ptr` is the live `StyleRefinement` of `at.bytes` bytes,
+         // and the read is inside it.
+         unsafe { self.ptr.add(field).cast::<T>().read_unaligned() }
+      })
+   }
+
+   /// A field's bytes as [`Style::read`] took them from another `Div`, for
+   /// fields that own nothing.
+   pub fn raw<const N: usize>(&self, field: usize, bytes: [u8; N]) {
+      self.put(field, bytes);
    }
 
    /// A one-byte enum field.
@@ -1648,9 +1674,18 @@ impl Builder {
       if let Some(label) = self.text_line(chosen, text, 15.0) {
          picker = self.push_div(picker, label);
       }
-      let chevron = if open { "\u{25b4}" } else { "\u{25be}" };
-      if let Some(chevron) = self.text_line(chevron, muted, 14.0) {
-         picker = self.push_div(picker, chevron);
+      // The chevron Discord's own select draws, so a multi-select beside a
+      // native select looks the same.
+      let icon = if open { "icons/ChevronSmallUp.svg" } else { "icons/ChevronSmallDown.svg" };
+      let drawn = SVG.get().is_some_and(|svgs| {
+         let mut chevron = svg_icon(self, svgs, icon, gpui_px(20.0), muted);
+         self.push_any(&mut picker, &mut chevron)
+      });
+      if !drawn {
+         let glyph = if open { "\u{25b4}" } else { "\u{25be}" };
+         if let Some(chevron) = self.text_line(glyph, muted, 14.0) {
+            picker = self.push_div(picker, chevron);
+         }
       }
       let picker = clickable(picker, None);
       if !open {
@@ -2117,6 +2152,12 @@ pub fn text_line(
    Builder::new(SYMBOLS.get()?).text_line_weighted(text, color_hsla, font_px, weight)
 }
 
+/// `prepared` drawn like a message's text, in Discord's text color.
+pub fn markup_div(prepared: &crate::markup::Prepared) -> Option<RawDiv> {
+   let b = Builder::new(SYMBOLS.get()?);
+   Some(markup::draw(&b, prepared, 0, Some(crate::markup::palette().text)))
+}
+
 pub fn write_any(div: RawDiv, sret: *mut RawAnyElement) {
    if let Some(sym) = SYMBOLS.get() {
       Builder::new(sym).write_any(div, sret);
@@ -2314,7 +2355,10 @@ pub fn wrap_with_accessories(
       } in lines
       {
          if let Some(markup) = markup {
-            acc_box = b.push_div(acc_box, markup::draw(&b, markup, message, *color));
+            acc_box = b.push_div(
+               acc_box,
+               markup::draw(&b, markup, message, color.map(argb_to_hsla)),
+            );
             continue;
          }
          let hsla = color.map_or(muted, argb_to_hsla);

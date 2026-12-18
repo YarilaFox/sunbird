@@ -60,6 +60,9 @@ pub(crate) enum Made {
    Radio(ui::Select),
    Checkbox(ui::Checkbox),
    Badge(ui::Badge),
+   Markup(String),
+   HoverRow,
+   ServerIcon(u64, u32),
 }
 
 impl Made {
@@ -209,6 +212,9 @@ fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeDat
             color: badge.color,
          }
       },
+      Made::Markup(text) => PageKind::Markup(text.clone()),
+      Made::HoverRow => PageKind::HoverRow,
+      &Made::ServerIcon(guild, size) => PageKind::ServerIcon { guild, size },
       Made::Slider(slider) => {
          // The platform keeps the user's drag, so the value is the
          // plugin's: a platform moves the knob only when it changes.

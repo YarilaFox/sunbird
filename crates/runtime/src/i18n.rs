@@ -444,8 +444,20 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Error: {}" => "Error: {}",
       "Edit Code" => "Editar código",
       "Reload" => "Recargar",
-      "not set" => "sin definir",
-      "set" => "definido",
+      "This uninstalls the plugin. If it replaced a bundled plugin, the bundled version will be \
+       restored." =>
+         "Se desinstalará el complemento. Si reemplazó a uno integrado, se restaurará la \
+          versión integrada.",
+      "Failed to remove {}: {}" => "No se pudo eliminar {}: {}",
+      "Run" => "Ejecutar",
+      "Not set" => "Sin definir",
+      "Set" => "Definido",
+      "Clear" => "Borrar",
+      "Input unavailable" => "Entrada no disponible",
+      "Enter a new value" => "Introduce un valor nuevo",
+      "Recording..." => "Grabando...",
+      "Edit Keybind" => "Editar atajo",
+      "Stop Recording" => "Detener grabación",
       "Edit" => "Editar",
       "None" => "Ninguno",
       "{} and {} more" => "{} y {} más",
@@ -472,7 +484,6 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Install Plugin from URL" => "Instalar complemento desde URL",
       "Paste an https:// URL pointing to a Sunbird .js or .wasm plugin." =>
          "Pega una URL https:// que apunte a un complemento .js o .wasm de Sunbird.",
-      "Leave empty to clear" => "Déjalo vacío para borrarlo",
       "Could not read URL field" => "No se pudo leer el campo de URL",
       "Enter an https:// link to a plugin .js file" =>
          "Introduce un enlace https:// a un archivo .js de complemento",
@@ -495,7 +506,7 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Deleted {}, but its settings stay in themes.json for now: {}" =>
          "Se eliminó {}, pero sus ajustes permanecen en themes.json por ahora: {}",
       "Deleted {}" => "Se eliminó {}",
-      "Delete {}?" => "¿Eliminar {}?",
+      "Delete {}?" | "Remove {}?" => "¿Eliminar {}?",
       "The file is removed from the themes folder. Import it again to get it back." =>
          "El archivo se elimina de la carpeta de temas. Impórtalo de nuevo para recuperarlo.",
       "Not imported: {}" => "No se importó: {}",

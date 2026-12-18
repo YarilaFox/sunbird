@@ -29,6 +29,7 @@ mod discord_pins;
 #[cfg(any(windows, target_os = "linux"))] mod discord_prompt;
 #[cfg(any(windows, target_os = "linux"))] mod discord_update;
 mod discord_version;
+mod dm_list;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "../../inject/src/distro.rs"]
 mod distro;
@@ -40,7 +41,9 @@ mod emoji;
 mod favorite_media;
 mod fetch;
 mod floating_panels;
+mod folder_column;
 mod folder_icons;
+mod folder_toggle;
 mod forward;
 mod frames;
 mod gateway_send;
@@ -77,6 +80,8 @@ mod observers;
 mod onboarding;
 mod os;
 mod pending_delete;
+#[cfg(x86_desktop)]
+mod profiles;
 mod reactions;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod read_state;
@@ -90,6 +95,7 @@ mod roles;
 mod rows;
 mod safe_mode;
 mod selectable;
+mod server_icon;
 mod server_list;
 mod server_tooltip;
 mod settings;
@@ -299,11 +305,11 @@ fn page_modal(id: u64, page: &PageSpec, footer: bool) -> modal::PageModalSpec {
          subtitle: dialog.subtitle.clone(),
          size:     dialog.size,
       });
-      let mut buttons = Vec::new();
       if let Some(footer) = &dialog.footer {
+         let mut buttons = Vec::new();
          footer_buttons(id, footer, &mut buttons);
+         sections.push(modal::ModalSection::Footer(buttons));
       }
-      sections.push(modal::ModalSection::Footer(buttons));
    }
    sections.insert(0, modal::ModalSection::Tree {
       page: id,
@@ -503,6 +509,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
    located::prefetch(&ix);
+   discord_version::read_date(&ix);
    critical("access_gate", open_access_gate(&image, &ix));
    open_gate_extras(&image, &ix);
    match config::read(home) {
@@ -565,6 +572,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("accessories", || accessories::install(&image, &ix));
    feature("profile_roles", || roles::install(&ix));
    feature("members", || members::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("profiles", || profiles::install(&image, &ix));
    feature("channels", || channels::install(&image, &ix));
    if let Some(header) = header {
       feature("headers", || headers::install(&image, header));
@@ -577,6 +586,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("server_tooltip", || server_tooltip::install(&image, &ix));
    feature("folder_icons", || folder_icons::install(&image, &ix));
    feature("server_list", || server_list::install(&image, &ix));
+   feature("dm_list", || dm_list::install(&image, &ix));
    feature("avatar_viewer", || avatar_viewer::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
@@ -710,6 +720,7 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
       let image = phoenix_runtime::target()?;
       let registry = phoenix_runtime::hook(&image)?;
       let ix = located::LazyIndex::new(&image);
+      discord_version::read_date(&ix);
       discord::install(&image, &ix);
       gateway_send::install(&image, &ix);
       observers::install(&image, &ix);
@@ -939,6 +950,10 @@ impl Platform for Desktop {
          .map_or(FrontAccount::Untracked, FrontAccount::User)
    }
 
+   fn runs_account(&self, user: u64) -> bool {
+      clients::runs(user)
+   }
+
    fn mount_button(
       &self,
       _plugin: &str,
@@ -1112,6 +1127,22 @@ impl Platform for Desktop {
       user_panel::remove(&[id]);
    }
 
+   fn set_dm_list(
+      &self,
+      id: u64,
+      layout: phoenix_runtime::DmListLayoutSpec,
+   ) -> Result<(), UiRefusal> {
+      dm_list::set_layout(id, layout)
+   }
+
+   fn update_dm_list(&self, id: u64, layout: phoenix_runtime::DmListLayoutSpec) {
+      dm_list::update_layout(id, layout);
+   }
+
+   fn remove_dm_list(&self, id: u64) {
+      dm_list::remove_layout(id);
+   }
+
    fn open_floating_panel(
       &self,
       id: u64,
@@ -1218,6 +1249,7 @@ impl Platform for Desktop {
          Tweak::SaveAvatars => Hold::AvatarViewer,
          Tweak::FavoriteMedia => Hold::FavoriteMedia,
          Tweak::CollapseChannels => Hold::CollapsedChannels,
+         Tweak::FolderColumn => Hold::FolderColumn,
          Tweak::ExpandProfileRoles => Hold::ExpandRoles,
          Tweak::StayAfterForward => Hold::StayAfterForward,
          Tweak::OpenUnloadedUsers => Hold::OpenUnloadedUsers,
@@ -1231,6 +1263,8 @@ impl Platform for Desktop {
          Tweak::NoAnimationMessageFade => Hold::NoMessageFade,
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
+         Tweak::PlainFolderIcons => Hold::PlainFolders,
+         Tweak::Folders(act) => Hold::Folders(act),
          Tweak::QuickReactions(count) => Hold::QuickReactions(count),
          Tweak::StreamCodecs(options) => return phoenix_runtime::codecs::take(options),
          Tweak::SoundVolume(percent) => Hold::SoundVolume(percent),
@@ -1446,10 +1480,7 @@ impl Platform for Desktop {
    }
 
    fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
-      phoenix_ui_desktop::open_url(url).map_err(|err| {
-         log::warn!("open {url}: {err}");
-         UiRefusal::Failed
-      })
+      open_url(url)
    }
 
    fn init(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {
@@ -1572,6 +1603,7 @@ impl Platform for Desktop {
 
    fn refresh(&self) {
       settings::refresh();
+      gpui::plugin_page::refresh_open();
    }
 
    fn toast(&self, message: &str) {
@@ -1697,6 +1729,10 @@ impl Platform for Desktop {
          build,
          distro: discord_pins::KEY,
       })
+   }
+
+   fn discord_date(&self) -> Option<String> {
+      discord_version::date()
    }
 
    fn update_loader(
@@ -1869,6 +1905,12 @@ impl Platform for Desktop {
          PageControl::Radio => gpui::hosted::has_radio(),
          PageControl::Checkbox => gpui::hosted::has_checkbox(),
          PageControl::Badge => gpui::hosted::has_badge(),
+         PageControl::Markup => true,
+         #[cfg(x86_desktop)]
+         PageControl::HoverRow => gpui::supports_hover_style(),
+         #[cfg(not(x86_desktop))]
+         PageControl::HoverRow => return Err(UiRefusal::NotOnThisPlatform),
+         PageControl::ServerIcon => server_icon::ready(),
       };
       if drawn && modal::hooked() && gpui::supports_push_any() {
          Ok(())
@@ -2505,6 +2547,28 @@ fn install_update(
          failed_plugins.join("; ")
       )
    })
+}
+
+fn open_url(url: &str) -> Result<(), UiRefusal> {
+   // Windows may route discord:// to another client. Phoenix forwards a link
+   // passed on its command line to the running window.
+   #[cfg(windows)]
+   if url.strip_prefix("discord://-/users/").is_some_and(|id| id.parse::<u64>().is_ok()) {
+      return std::env::current_exe()
+         .and_then(|exe| std::process::Command::new(exe).arg(url).spawn())
+         .map(drop)
+         .map_err(|_| UiRefusal::Failed);
+   }
+   phoenix_ui_desktop::open_url(url).map_err(|err| {
+      log::warn!("open {url}: {err}");
+      UiRefusal::Failed
+   })
+}
+
+/// Opens user `id`'s profile, off the UI thread since opening a URL can pump
+/// window messages.
+pub fn open_profile(id: u64) {
+   std::thread::spawn(move || open_url(&format!("discord://-/users/{id}")));
 }
 
 #[cfg(test)]

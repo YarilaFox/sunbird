@@ -153,6 +153,8 @@ pub enum Tweak {
    SaveAvatars,
    FavoriteMedia,
    CollapseChannels,
+   /// Open server folders show in a column beside the server rail.
+   FolderColumn,
    /// Keeps the profile popout's role list drawn whole.
    ExpandProfileRoles,
    StayAfterForward,
@@ -180,11 +182,31 @@ pub enum Tweak {
    /// A GIF chosen in the picker goes into the message box instead of being
    /// sent.
    GifPaste,
+   /// A collapsed server folder shows the glyph of an open one, not its
+   /// servers' icons.
+   PlainFolderIcons,
+   /// Server folders open and close as the selection moves.
+   Folders(FolderAct),
    /// The message hover bar shows this many quick reactions.
    QuickReactions(u8),
    /// Discord's own sounds play at this percentage of their volume.
    SoundVolume(u8),
    StreamCodecs(crate::codecs::Preferences),
+}
+
+/// What a [`Tweak::Folders`] does to server folders.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FolderAct {
+   /// Selecting a server outside every folder, or no server, closes them all.
+   CloseOutside,
+   /// Pressing Home closes every folder.
+   CloseOnHome,
+   /// Opening a folder closes the others.
+   CloseOthers,
+   /// Selecting a server in an open folder closes that folder.
+   CloseSelected,
+   /// Selecting a server in a closed folder opens that folder.
+   ForceOpen,
 }
 
 /// The name of [`Tweak::QuickReactions`] before its count, like
@@ -205,6 +227,7 @@ impl FromStr for Tweak {
          "save-avatars" => Self::SaveAvatars,
          "favorite-media" => Self::FavoriteMedia,
          "collapse-channels" => Self::CollapseChannels,
+         "folder-column" => Self::FolderColumn,
          "expand-profile-roles" => Self::ExpandProfileRoles,
          "stay-after-forward" => Self::StayAfterForward,
          "no-f1" => Self::NoF1,
@@ -220,6 +243,12 @@ impl FromStr for Tweak {
          "no-animation-message-fade" => Self::NoAnimationMessageFade,
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
+         "plain-folder-icons" => Self::PlainFolderIcons,
+         "folder-close-outside" => Self::Folders(FolderAct::CloseOutside),
+         "folder-close-home" => Self::Folders(FolderAct::CloseOnHome),
+         "folder-close-others" => Self::Folders(FolderAct::CloseOthers),
+         "folder-close-selected" => Self::Folders(FolderAct::CloseSelected),
+         "folder-force-open" => Self::Folders(FolderAct::ForceOpen),
          _ => {
             if let Some(options) = name.strip_prefix("stream-codecs:") {
                return options.parse().map(Self::StreamCodecs);
@@ -244,7 +273,8 @@ pub enum Decoration {
    /// A message's body text, which a decorator's tint mixes into, by message
    /// id.
    MessageText,
-   /// After a name in the member and DM lists, by user id.
+   /// After a name in the member and DM lists, and after the display name on
+   /// phone profiles, by user id.
    MemberName,
    /// After the author's name in message headers, by user id.
    AuthorName,
@@ -315,6 +345,67 @@ pub struct WasmDecorator {
    pub priority:   i32,
    /// A profile section's heading, empty at other decorations.
    pub title:      String,
+}
+
+/// How a DM section orders its channels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmSectionOrder {
+   Recent,
+   Custom,
+}
+
+/// A collapsible named section in the desktop Home DM list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmSectionSpec {
+   pub id:        String,
+   pub name:      String,
+   pub color:     Option<u32>,
+   pub channels:  Vec<u64>,
+   pub collapsed: bool,
+   pub order:     DmSectionOrder,
+}
+
+/// Custom sections and native-header configuration for the desktop Home DM list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmListLayoutSpec {
+   pub sections:               Vec<DmSectionSpec>,
+   pub dm_section_collapsible: bool,
+   pub dm_section_collapsed:   bool,
+}
+
+impl DmListLayoutSpec {
+   #[must_use]
+   pub fn has_duplicate_section_ids(&self) -> bool {
+      let mut seen = std::collections::HashSet::with_capacity(self.sections.len());
+      self.sections.iter().any(|section| !seen.insert(&section.id))
+   }
+}
+
+/// Reorder a custom DM section before or after another section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmSectionMove {
+   pub section: String,
+   pub target:  String,
+   pub after:   bool,
+}
+
+/// Move or pin a DM channel into a custom section, or unpin it when `section` is `None`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmChannelMove {
+   pub channel: u64,
+   pub section: Option<String>,
+   pub target:  Option<u64>,
+   pub after:   bool,
+}
+
+/// Interaction on a DM section header or the native Direct Messages header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DmSectionEvent {
+   Toggle(String),
+   ContextMenu(String),
+   ToggleDmSection,
+   MoveSection(DmSectionMove),
+   MoveChannel(DmChannelMove),
 }
 
 /// A GPUI key name held with Ctrl or Alt.
@@ -663,6 +754,16 @@ pub enum PageKind {
       text:  String,
       color: Option<u32>,
    },
+   /// Discord markup drawn like a message.
+   Markup(String),
+   /// The first child with its siblings floating over it on hover.
+   HoverRow,
+   /// Discord's icon for server `guild`, `size` points or the next smaller
+   /// size Discord has.
+   ServerIcon {
+      guild: u64,
+      size:  u32,
+   },
 }
 
 /// A tick under a [`PageKind::Slider`].
@@ -683,6 +784,9 @@ pub enum PageControl {
    Radio,
    Checkbox,
    Badge,
+   Markup,
+   HoverRow,
+   ServerIcon,
 }
 
 /// What the user did on a wasm plugin's page.
@@ -966,6 +1070,13 @@ pub trait Platform: Sync {
       FrontAccount::Untracked
    }
 
+   /// Whether a client signed in as `user` runs now, which tells the account
+   /// Discord's switcher names from one it no longer runs. False where the
+   /// platform can't tell.
+   fn runs_account(&self, _user: u64) -> bool {
+      false
+   }
+
    /// The OS and CPU plugins are matched against, as `std::env::consts`
    /// names them.
    fn host(&self) -> (&'static str, &'static str) {
@@ -1045,6 +1156,12 @@ pub trait Platform: Sync {
       None
    }
 
+   /// The UTC day the running Discord's source was committed, `YYYY-MM-DD`,
+   /// which plugins' `min-discord` is compared to, when the platform reads one.
+   fn discord_date(&self) -> Option<String> {
+      None
+   }
+
    /// What replaces the running loader with the site's newer one.
    fn loader_updates(&self) -> LoaderUpdates {
       LoaderUpdates::ByHand
@@ -1119,6 +1236,17 @@ pub trait Platform: Sync {
    fn show_user_panel(&self, _id: u64, _panel: Option<&PanelSpec>) {}
 
    fn remove_user_panel(&self, _id: u64) {}
+
+   /// Sets the custom sections shown above Direct Messages in the desktop Home
+   /// DM list, for registration `id`, until [`Self::remove_dm_list`].
+   fn set_dm_list(&self, _id: u64, _layout: DmListLayoutSpec) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Replaces the Home DM list layout previously set as `id`.
+   fn update_dm_list(&self, _id: u64, _layout: DmListLayoutSpec) {}
+
+   fn remove_dm_list(&self, _id: u64) {}
 
    /// Draws `page` as a floating panel over Discord's own window. Desktop
    /// only, and `close_page` and `update_page` take it as any page.

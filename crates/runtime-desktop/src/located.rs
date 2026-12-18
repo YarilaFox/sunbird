@@ -125,6 +125,11 @@ use phoenix_sigs::{
          self,
          Modal,
       },
+      profiles::{
+         self,
+         FriendRow,
+         ProfileName,
+      },
       rail::{
          self,
          List,
@@ -253,6 +258,8 @@ impl<T: Serialize + DeserializeOwned> Prefetch for Locator<T> {
 pub static ACCESS_GATE: Locator<usize> = Locator::new("locate::access_gate", |ix| {
    locate::access_gate(ix).map(|func| func.start)
 });
+pub static BUILD_DATE: Locator<String> =
+   Locator::new("locate::build_date", |ix| locate::build_date(ix.image));
 pub static BUILD_EXPIRY: Locator<BuildExpiry> =
    Locator::new("build_expiry::state", |ix| build_expiry::state(ix));
 pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::gpui(ix));
@@ -299,6 +306,14 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
    menu::target_menus(ix, item)
 });
 pub static DM_ROW: Locator<DmRow> = Locator::new("rows::dm_row", |ix| rows::dm_row(ix));
+#[cfg(x86_desktop)]
+pub static PROFILE_NAME: Locator<ProfileName> = Locator::new("profiles::profile_name", |ix| {
+   profiles::profile_name(ix, &GPUI_LAYOUTS.get(ix)?, &HEADER_TEXT.get(ix)?)
+});
+#[cfg(x86_desktop)]
+pub static FRIEND_ROW: Locator<FriendRow> = Locator::new("profiles::friend_row", |ix| {
+   profiles::friend_row(ix, &DM_ROW.get(ix)?, &GPUI_LAYOUTS.get(ix)?)
+});
 #[cfg(target_os = "linux")]
 pub static PRIMARY_DISPLAY: Locator<locate::LinuxPrimaryDisplay> =
    Locator::new("locate::linux_primary_display", |ix| {
@@ -307,6 +322,9 @@ pub static PRIMARY_DISPLAY: Locator<locate::LinuxPrimaryDisplay> =
 #[cfg(target_os = "linux")]
 pub static WAYLAND_FRAME: Locator<locate::WaylandFrame> =
    Locator::new("locate::wayland_frame", |ix| locate::wayland_frame(ix));
+#[cfg(target_os = "linux")]
+pub static X11_FRAME: Locator<locate::X11Frame> =
+   Locator::new("locate::x11_frame", |ix| locate::x11_frame(ix));
 pub static SUBMENU: Locator<SubmenuLayout> = Locator::new("menu::submenu", |ix| menu::submenu(ix));
 pub static MANA_THEME: Locator<ManaTheme> =
    Locator::new("mana_theme::mana_theme", |ix| mana_theme::mana_theme(ix));
@@ -412,6 +430,19 @@ pub static SELECTION_COPY: Locator<usize> =
    Locator::new("selectable::copy_selection", |ix| selectable::copy_selection(ix));
 pub static RAIL_LIST: Locator<List> = Locator::new("rail::list", |ix| rail::list(ix));
 pub static RAIL_ITEM: Locator<usize> = Locator::new("rail::item", |ix| rail::item(ix));
+pub static RAIL_FOLDERS: Locator<rail::Folders> =
+   Locator::new("rail::folders", |ix| rail::folders(ix));
+pub static FOLDER_TRANSITION: Locator<usize> =
+   Locator::new("rail::folder_transition", |ix| rail::folder_transition(ix));
+pub static FOLDER_AREA: Locator<usize> =
+   Locator::new("rail::folder_area", |ix| rail::folder_area(ix));
+pub static RAIL_BOXES: Locator<channel::RailBoxes> = Locator::new("channel::rail_boxes", |ix| {
+   channel::rail_boxes(ix, &CHANNEL_SIDEBAR.get(ix)?)
+});
+pub static PUBLISHED_COLUMN: Locator<channel::PublishedColumn> =
+   Locator::new("channel::published_column", |ix| {
+      channel::published_column(ix, &CHANNEL_SIDEBAR.get(ix)?)
+   });
 pub static DISMISS_STACK: Locator<DismissStack> =
    Locator::new("dismiss_stack::dismiss_stack", |ix| {
       dismiss_stack::dismiss_stack(ix)
@@ -449,12 +480,32 @@ pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
       })?;
       locate::folder_icon::folder_grid(ix, img.new)
    });
+pub static FOLDER_OPEN: Locator<locate::folder_icon::OpenTile> =
+   Locator::new("folder_icon::open_tile", |ix| {
+      locate::folder_icon::open_tile(ix, FOLDER_GRID.get(ix)?.grid)
+   });
+pub static GUILD_ICON: Locator<locate::guild_icon::GuildIcon> =
+   Locator::new("guild_icon::guild_icon", |ix| locate::guild_icon::guild_icon(ix));
+pub static FOLDER_TOGGLE: Locator<locate::folder_toggle::FolderToggle> =
+   Locator::new("folder_toggle::folder_toggle", |ix| {
+      locate::folder_toggle::folder_toggle(ix)
+   });
+pub static SELECTED_SERVER: Locator<locate::folder_toggle::Selected> =
+   Locator::new("folder_toggle::selected", |ix| locate::folder_toggle::selected(ix));
+pub static FOLDER_HOVER: Locator<usize> = Locator::new("folder_icon::tile_hover", |ix| {
+   let grid = FOLDER_GRID.get(ix)?;
+   let wrap = grid.wrap.ok_or("no plain wrap")?;
+   locate::folder_icon::tile_hover(ix, FOLDER_OPEN.get(ix)?.tile, wrap, grid.mask_size)
+});
+pub static DM_LIST: Locator<locate::dm_list::DmList> =
+   Locator::new("dm_list::dm_list", |ix| locate::dm_list::dm_list(ix));
 
 /// Runs the slowest locators this build has no saved result for on every
 /// core, before any hook changes the code they read, so their call sites find
 /// them saved. Run serially they took most of a 3.3 s cold start on Linux.
 /// The ones reading only the image follow the access gate, which builds the
 /// index, so they run while it builds.
+#[expect(clippy::too_many_lines, reason = "one line per prefetched locator")]
 pub fn prefetch(ix: &LazyIndex<'_>) {
    let locators: &[&dyn Prefetch] = &[
       &ACCESS_GATE,
@@ -475,11 +526,17 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &MESSAGE_CONTEXT_MENU,
       &TARGET_MENUS,
       &DM_ROW,
+      #[cfg(x86_desktop)]
+      &PROFILE_NAME,
+      #[cfg(x86_desktop)]
+      &FRIEND_ROW,
       &MODAL,
       #[cfg(target_os = "linux")]
       &PRIMARY_DISPLAY,
       #[cfg(target_os = "linux")]
       &WAYLAND_FRAME,
+      #[cfg(target_os = "linux")]
+      &X11_FRAME,
       &SUBMENU,
       &BUILD_EXPIRY,
       &MANA_THEME,
@@ -513,6 +570,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SELECTABLE,
       &SELECTION_COPY,
       &RAIL_ITEM,
+      &RAIL_FOLDERS,
       &DISMISS_STACK,
       &CHANNEL_SIDEBAR,
       &STREAM_QUALITY,
@@ -525,6 +583,12 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &NAME_STYLE,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
+      &FOLDER_OPEN,
+      &FOLDER_TOGGLE,
+      &GUILD_ICON,
+      &SELECTED_SERVER,
+      &FOLDER_HOVER,
+      &DM_LIST,
    ];
    let missing = cache().as_ref().map(|cache| {
       locators

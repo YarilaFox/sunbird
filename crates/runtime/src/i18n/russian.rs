@@ -315,8 +315,20 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Error: {}" => "Ошибка: {}",
       "Edit Code" => "Изменить код",
       "Reload" => "Перезагрузить",
-      "not set" => "не задано",
-      "set" => "задано",
+      "This uninstalls the plugin. If it replaced a bundled plugin, the bundled version will be \
+       restored." =>
+         "Плагин будет удалён. Если он заменил встроенный плагин, встроенная версия будет \
+          восстановлена.",
+      "Failed to remove {}: {}" => "Не удалось удалить {}: {}",
+      "Run" => "Выполнить",
+      "Not set" => "Не задано",
+      "Set" => "Задано",
+      "Clear" => "Очистить",
+      "Input unavailable" => "Поле ввода недоступно",
+      "Enter a new value" => "Введите новое значение",
+      "Recording..." => "Запись...",
+      "Edit Keybind" => "Изменить сочетание",
+      "Stop Recording" => "Остановить запись",
       "Edit" => "Изменить",
       "None" => "Ничего не выбрано",
       "{} and {} more" => "{} и ещё {}",
@@ -344,7 +356,6 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Install Plugin from URL" => "Установить плагин по ссылке",
       "Paste an https:// URL pointing to a Sunbird .js or .wasm plugin." =>
          "Вставьте ссылку https:// на плагин Sunbird в формате .js или .wasm.",
-      "Leave empty to clear" => "Оставьте пустым, чтобы очистить",
       "Could not read URL field" => "Не удалось прочитать поле ссылки",
       "Enter an https:// link to a plugin .js file" =>
          "Введите ссылку https:// на файл плагина .js",
@@ -365,7 +376,7 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Deleted {}, but its settings stay in themes.json for now: {}" =>
          "Файл {} удалён, но его настройки пока остались в themes.json: {}",
       "Deleted {}" => "Файл {} удалён",
-      "Delete {}?" => "Удалить {}?",
+      "Delete {}?" | "Remove {}?" => "Удалить {}?",
       "The file is removed from the themes folder. Import it again to get it back." =>
          "Файл будет удалён из папки тем. Чтобы вернуть тему, импортируйте её заново.",
       "Not imported: {}" => "Ошибка импорта: {}",
