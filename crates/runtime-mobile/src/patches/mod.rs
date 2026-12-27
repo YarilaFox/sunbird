@@ -11,10 +11,12 @@
 //!   on a worker, and their results reach the screen as follow-up batches.
 
 mod aids;
-pub mod double_tap;
 pub mod banners;
 pub mod colors;
 pub mod commands;
+mod composer;
+pub mod delete_confirm;
+pub mod double_tap;
 mod emoji;
 pub mod events;
 pub mod held;
@@ -24,6 +26,8 @@ pub mod mentions;
 pub mod mount;
 pub mod nodes;
 pub mod pages;
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+mod pending_delete;
 mod profile;
 pub mod props;
 mod sink;
@@ -32,8 +36,14 @@ mod tabs;
 pub mod targets;
 pub mod tree;
 mod tints;
+pub mod tweak;
 pub mod wasm;
 mod worker;
+
+/// Queues re-laying out the message box after its setting changes.
+pub fn arrange_composer() {
+   worker::queue(worker::Job::ArrangeComposer);
+}
 
 use std::{
    collections::{
@@ -65,7 +75,6 @@ use phoenix_ui_mobile::{
    Prop,
    Props,
    ViewKind,
-   encode,
    inspect::TreeJson,
    mirror::Mirror,
    set_prop,
@@ -149,19 +158,28 @@ pub enum Place {
       offset: i32,
    },
    User(Option<String>),
-   /// A DM, whose one recipient member decorations are about.
+   /// A channel a menu is on, or a DM, whose one recipient member decorations
+   /// are about.
    Channel(String),
+   /// A server a menu is on, `None` for the open one.
+   Guild(Option<String>),
+}
+
+#[derive(Clone, Default)]
+pub struct Piece {
+   pub index: u32,
+   pub text:  String,
+   pub color: Option<i64>,
+   /// Image URI and optional fill color.
+   pub icons: Vec<(String, Option<i64>)>,
 }
 
 #[derive(Clone)]
 pub struct Rendered {
-   pub text:  String,
-   pub color: Option<i64>,
+   pub pieces: Vec<Piece>,
    /// Under a message's content: the color of its author and text (32-bit
    /// ARGB).
-   pub tint:  Option<i64>,
-   /// Images drawn after names by member and header decorations.
-   pub icons: Vec<String>,
+   pub tint:   Option<i64>,
 }
 
 /// A plugin's answer for one place: the text it renders, or whether its row
@@ -279,6 +297,7 @@ pub struct UiContext {
 #[derive(Clone)]
 enum Handler {
    Press {
+      piece:        Option<u32>,
       contribution: ContributionId,
       place:        Place,
       dismiss:      bool,
@@ -331,6 +350,13 @@ enum Handler {
       page:  u32,
       key:   u32,
       value: String,
+   },
+   /// Tap on a select of a wasm page, which opens the sheet of its entries.
+   TreeSelect {
+      page:     u32,
+      key:      u32,
+      entries:  Vec<phoenix_runtime::SelectEntry>,
+      selected: Option<String>,
    },
    /// Tap on an in-app notification banner card.
    BannerPress(u32),
@@ -442,8 +468,14 @@ struct Patches {
    handlers:       HashMap<i32, Handler>,
    results:        HashMap<(ContributionId, Place), Outcome>,
    pending:        HashSet<(ContributionId, Place)>,
+   /// Delete as pressed in a message's menu, until its question comes.
+   delete_pressed: Option<delete_confirm::Pressed>,
+   confirmations:  HashMap<i32, delete_confirm::Question>,
    /// How often each pending answer found its plugin busy.
    busy:           HashMap<(ContributionId, Place), u8>,
+   /// The pending answers a later opening asked for again, which are asked
+   /// once more when they come.
+   stale:          HashSet<(ContributionId, Place)>,
    next_id:        i32,
    /// The channel last seen open.
    channel:        Option<String>,
@@ -481,6 +513,10 @@ struct Patches {
    hidden:         HashMap<String, usize>,
    /// `(handle, plugin, aid)` entries for `phoenix.ui.hide`.
    hidden_entries: Vec<(u64, String, String)>,
+   /// The width of the message box's bar, once laid out.
+   composer_width: Option<f32>,
+   /// The message box while it is above the buttons beside it.
+   raised:         Option<composer::Raised>,
    /// Node ids on which `phoenix.ui.hide` currently holds `hidden: true`
    /// (`View.GONE`). Reconciled on every batch so dynamic swaps (like
    /// `"Record Voice Message"` -> `"send"` inside the same wrapper) restore
@@ -537,7 +573,7 @@ pub fn here() -> phoenix_runtime::Here {
    let context = worker::press_context(&Place::Screen);
    phoenix_runtime::Here {
       channel: context.channel_id,
-      guild:   None,
+      guild:   worker::open_guild(),
       me:      context.current_user_id,
    }
 }
@@ -549,6 +585,8 @@ pub fn start() {
       return;
    };
    emoji::install();
+   #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+   pending_delete::install();
    bridge::install(Box::new(PatchSink));
    // The chat header and message box are built once, before the first
    // gateway event would attach the bridge.
@@ -559,7 +597,7 @@ pub fn start() {
       .spawn(move || {
          for job in receiver {
             let ops = run(job);
-            if !ops.is_empty() && !bridge::apply_ops(&encode(&ops)) {
+            if !ops.is_empty() && !bridge::apply_ops(ops) {
                log::warn!("patches: the UI update did not apply");
             }
          }
@@ -582,6 +620,24 @@ pub fn add(contribution: Contribution) {
    queue(Job::Refresh(target));
 }
 
+/// Moves contribution `id` from `from` to `target`, `false` when it is in
+/// neither.
+pub fn retarget(id: ContributionId, from: Target, target: Target) -> bool {
+   let mut state = patches();
+   let Some(contribution) = state
+      .contributions
+      .iter_mut()
+      .find(|contribution| contribution.id == id && [from, target].contains(&contribution.target))
+   else {
+      return false;
+   };
+   contribution.target = target;
+   drop(state);
+   queue(Job::Refresh(from));
+   queue(Job::Refresh(target));
+   true
+}
+
 pub fn remove(id: ContributionId) {
    let mut state = patches();
    let Some(at) = state
@@ -595,6 +651,8 @@ pub fn remove(id: ContributionId) {
    state
       .results
       .retain(|(contribution, _), _| *contribution != id);
+   // An answer on its way for it asks nothing further.
+   state.stale.retain(|(contribution, _)| *contribution != id);
    drop(state);
    queue(Job::Refresh(target));
 }
@@ -604,8 +662,22 @@ pub fn remove(id: ContributionId) {
 pub fn update(id: ContributionId, place: Option<Place>) {
    let mut state = patches();
    if let Some(place) = place {
-      if state.pending.insert((id, place.clone())) {
-         queue(Job::Evaluate(id, place));
+      // The message may be one whose row names it nowhere.
+      let near = state
+         .slots
+         .iter()
+         .filter(|slot| {
+            slot.kind == SlotKind::Target(Target::Content)
+               && matches!(slot.place, Place::MessageNear { .. })
+         })
+         .map(|slot| slot.place.clone())
+         .collect::<Vec<_>>();
+      for place in std::iter::once(place).chain(near) {
+         if state.pending.insert((id, place.clone())) {
+            queue(Job::Evaluate(id, place));
+         } else {
+            state.stale.insert((id, place));
+         }
       }
       return;
    }
@@ -812,6 +884,10 @@ pub fn forget(plugin: &str) {
    state
       .results
       .retain(|(contribution, _), _| !gone.contains(contribution));
+   // An answer on its way for one of them asks nothing further.
+   state
+      .stale
+      .retain(|(contribution, _)| !gone.contains(contribution));
    let had_commands = state
       .commands
       .iter()
@@ -861,7 +937,7 @@ pub fn forget(plugin: &str) {
 
 const HIDDEN: Prop = Prop::named("hidden");
 
-fn number(value: &Value) -> Option<f64> {
+pub fn number(value: &Value) -> Option<f64> {
    match value {
       Value::F64(number) => Some(*number),
       Value::I32(number) => Some(f64::from(*number)),

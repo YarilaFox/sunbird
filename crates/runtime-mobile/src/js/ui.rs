@@ -44,6 +44,7 @@ use crate::{
       Contribution,
       ContributionId,
       Outcome,
+      Piece,
       Place,
       Rendered,
       TintChange,
@@ -231,14 +232,6 @@ fn outcome_of(ctx: &Ctx<'_>, plugin: &str, target: Target, value: Option<&Value<
       if value.is_null() || value.is_undefined() || value.as_bool() == Some(false) {
          return None;
       }
-      if let Some(text) = value.as_string() {
-         return Some(Rendered {
-            text:  text.to_string().ok()?,
-            color: None,
-            tint:  None,
-            icons: Vec::new(),
-         });
-      }
       if let Some(object) = value.as_object() {
          let argb = |key: &str| {
             object
@@ -252,30 +245,39 @@ fn outcome_of(ctx: &Ctx<'_>, plugin: &str, target: Target, value: Option<&Value<
                })
          };
          return Some(Rendered {
-            text:  object
-               .get::<_, Option<String>>("text")
-               .ok()
-               .flatten()
-               .unwrap_or_default(),
-            color: argb("color"),
-            tint:  argb("tint"),
-            // Phoenix's images take no SVG, so only icons with a `uri` draw.
-            icons: object
-               .get::<_, Option<Vec<Object<'_>>>>("icons")
-               .ok()
-               .flatten()
-               .unwrap_or_default()
-               .iter()
-               .filter_map(|icon| icon.get::<_, Option<String>>("uri").ok().flatten())
-               .filter(|uri| image_allowed(ctx, plugin, uri))
-               .collect(),
+            tint:   argb("tint"),
+            pieces: vec![Piece {
+               text: object
+                  .get::<_, Option<String>>("text")
+                  .ok()
+                  .flatten()
+                  .unwrap_or_default(),
+               color: argb("color"),
+               icons: object
+                  .get::<_, Option<Vec<Object<'_>>>>("icons")
+                  .ok()
+                  .flatten()
+                  .unwrap_or_default()
+                  .iter()
+                  .filter_map(|icon| icon.get::<_, Option<String>>("uri").ok().flatten())
+                  .filter(|uri| image_allowed(ctx, plugin, uri))
+                  .map(|uri| (uri, None))
+                  .collect(),
+               ..Piece::default()
+            }],
          });
       }
+      let text = if let Some(text) = value.as_string() {
+         text.to_string().ok()?
+      } else {
+         value.as_number()?.to_string()
+      };
       Some(Rendered {
-         text:  value.as_number()?.to_string(),
-         color: None,
-         tint:  None,
-         icons: Vec::new(),
+         pieces: vec![Piece {
+            text,
+            ..Piece::default()
+         }],
+         tint:   None,
       })
    });
    Outcome::Text(rendered)
@@ -382,10 +384,21 @@ fn add_settings_entry<'js>(ctx: &Ctx<'js>, plugin: &str, ui: &Object<'js>) -> rq
    Ok(())
 }
 
-/// `phoenix.ui`, the UI patch targets.
+fn shortcut_fallbacks<'js>(ctx: &Ctx<'js>, ui: &Object<'js>) -> rquickjs::Result<()> {
+   ui.set("addGlobalShortcut", Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+      Function::new(ctx, || ())
+   })?)?;
+   ui.set("recordShortcut", Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+      let (promise, resolve, _) = ctx.promise()?;
+      resolve.call::<_, ()>((rquickjs::Null,))?;
+      Ok::<_, rquickjs::Error>(promise)
+   })?)
+}
+
 /// `phoenix.ui`, with the raw view tree only when `tree` grants it.
 pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Result<Object<'js>> {
    let ui = Object::new(ctx.clone())?;
+   shortcut_fallbacks(ctx, &ui)?;
    for (method, target) in [
       ("addHeaderButton", Target::Header),
       ("addComposerButton", Target::Composer),
@@ -683,11 +696,18 @@ fn add_contribution<'js>(
       _ => options.get::<_, Option<String>>("label")?,
    };
    let needs = match target {
-      Target::Header | Target::Composer | Target::Action | Target::GifPicker => {
-         (label.is_some(), "label and onPress")
-      },
+      Target::Header
+      | Target::Composer
+      | Target::Action
+      | Target::ActionTop
+      | Target::ChannelAction
+      | Target::ChannelActionTop
+      | Target::ServerAction
+      | Target::GifPicker
+      | Target::Status => (label.is_some(), "label and onPress"),
       Target::Content
       | Target::Timestamp
+      | Target::Mark
       | Target::Member
       | Target::ProfileName
       | Target::Author => (evaluate.is_some(), "render"),
@@ -697,7 +717,7 @@ fn add_contribution<'js>(
    };
    let missing_press = matches!(
       target,
-      Target::Header | Target::Composer | Target::Action | Target::GifPicker
+      Target::Header | Target::Composer | Target::Action | Target::GifPicker | Target::Status
    ) && press.is_none();
    if !needs.0 || missing_press {
       return Err(Exception::throw_type(

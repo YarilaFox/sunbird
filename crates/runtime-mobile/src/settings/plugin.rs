@@ -19,6 +19,7 @@ use crate::settings::{
       button_row,
       danger,
       notice_section,
+      picked_row,
       section,
       select_row,
       switch_row,
@@ -46,7 +47,7 @@ pub fn plugin_sections(index: usize, plugin: &PluginInfo) -> Vec<Tree> {
          subtitle.as_deref(),
          plugin.state.is_on(),
          Press::Toggle(index),
-         Press::Toggle(index),
+         None,
       )
    } else {
       value_row(i18n::t("Enabled"), i18n::t("Unsupported"))
@@ -124,13 +125,12 @@ fn setting_controls(index: usize, plugin: &PluginInfo) -> (Vec<Tree>, Vec<Tree>)
       let press = Press::Setting(index, at);
       let description = setting.description.as_deref();
       let field = |value: &str, entry| {
-         let input = text_field(
-            Field::Setting(index, at),
-            None,
-            description.unwrap_or(""),
-            value,
-            entry,
-         );
+         let hint = match &setting.control {
+            Control::Slider { min, max, .. } => format!("{min} to {max}"),
+            Control::Color(_) => "#rrggbb".to_owned(),
+            _ => description.unwrap_or_default().to_owned(),
+         };
+         let input = text_field(Field::Setting(index, at), None, &hint, value, entry);
          section(&setting.title, vec![input])
       };
       match &setting.control {
@@ -141,7 +141,7 @@ fn setting_controls(index: usize, plugin: &PluginInfo) -> (Vec<Tree>, Vec<Tree>)
                description,
                *on,
                press,
-               press,
+               None,
             ));
          },
          Control::Button => {
@@ -162,19 +162,19 @@ fn setting_controls(index: usize, plugin: &PluginInfo) -> (Vec<Tree>, Vec<Tree>)
          Control::Shortcut { .. } => {},
          Control::Text(current) => fields.push(field(current, InputKind::Text)),
          Control::Secret(current) => fields.push(field(current, InputKind::Secret)),
-         Control::Number(number) => fields.push(field(&number.to_string(), InputKind::Number)),
+         // Like theme parameters, these use the settings worker's submit
+         // event. It has no slider drag event.
+         Control::Number(number) | Control::Slider { value: number, .. } => {
+            fields.push(field(&number.to_string(), InputKind::Number));
+         },
+         Control::Color(hex) => fields.push(field(hex, InputKind::Text)),
          Control::Select { options, chosen } => {
-            let rows = (0..)
-               .zip(options)
-               .map(|(option, choice)| {
-                  select_row(
-                     &choice.label,
-                     choice.value == *chosen,
-                     Press::Choose(index, at, option),
-                  )
-               })
-               .collect();
-            fields.push(section(&setting.title, rows));
+            let picked = options
+               .iter()
+               .find(|choice| choice.value == *chosen)
+               .map_or("Select", |choice| choice.label.as_str());
+            let row = picked_row(picked, Press::OpenSelect(index, at));
+            fields.push(section(&setting.title, vec![row]));
          },
          Control::Multi { options, chosen } => {
             let rows = (0..)

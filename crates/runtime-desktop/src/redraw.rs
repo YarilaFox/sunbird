@@ -42,6 +42,10 @@ pub enum Target {
    View(usize),
    Settings,
    Overlays,
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   Lens,
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   VoiceMessage,
 }
 
 /// Work for [`with_app`], handed the live `&mut App`.
@@ -63,6 +67,11 @@ enum Enqueue {
 
 impl Queue {
    fn register(&mut self, key: Target, entity: EntityId) {
+      // One message plays at a time, and those before it need no redraw.
+      #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+      if key == Target::VoiceMessage {
+         self.registrations.retain(|&(target, _)| target != key);
+      }
       if self
          .registrations
          .iter()
@@ -260,6 +269,8 @@ pub unsafe fn observe_app(app: *mut c_void) {
       #[cfg(not(target_os = "linux"))]
       if let Some(wake) = transport::Wake::new() {
          let _ = WAKE.set(wake);
+         #[cfg(all(x86_desktop, windows))]
+         crate::unread_badge::active::sync_front();
       }
    }
 }

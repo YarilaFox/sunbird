@@ -15,12 +15,13 @@ pub enum Method {
    TimingSet,
    AppStateSetTheme,
    KeyboardDismiss,
+   HapticsPerform,
    UpdatesRestart,
    RnStringsSetLocale,
 }
 
 impl Method {
-   pub const ALL: [Self; 12] = [
+   pub const ALL: [Self; 13] = [
       Self::NetworkingRequest,
       Self::LinkingOpenUrl,
       Self::SystemOverlayToast,
@@ -31,6 +32,7 @@ impl Method {
       Self::TimingSet,
       Self::AppStateSetTheme,
       Self::KeyboardDismiss,
+      Self::HapticsPerform,
       Self::UpdatesRestart,
       Self::RnStringsSetLocale,
    ];
@@ -48,6 +50,7 @@ impl Method {
          Self::TimingSet => "Timing.set",
          Self::AppStateSetTheme => "AppState.setTheme",
          Self::KeyboardDismiss => "Keyboard.dismiss",
+         Self::HapticsPerform => "Haptics.perform",
          Self::UpdatesRestart => "Updates.restart",
          Self::RnStringsSetLocale => "RnStrings.setLocale",
       }
@@ -105,6 +108,7 @@ pub enum Field {
    Status,
    Text,
    Kind,
+   Type,
    Max,
    Extensions,
    Files,
@@ -127,7 +131,7 @@ pub enum Field {
 }
 
 impl Field {
-   pub const ALL: [Self; 27] = [
+   pub const ALL: [Self; 28] = [
       Self::Id,
       Self::Error,
       Self::Method,
@@ -136,6 +140,7 @@ impl Field {
       Self::Status,
       Self::Text,
       Self::Kind,
+      Self::Type,
       Self::Max,
       Self::Extensions,
       Self::Files,
@@ -168,6 +173,7 @@ impl Field {
          Self::Status => "status",
          Self::Text => "text",
          Self::Kind => "kind",
+         Self::Type => "type",
          Self::Max => "max",
          Self::Extensions => "extensions",
          Self::Files => "files",

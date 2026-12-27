@@ -38,16 +38,36 @@ fn plugin(index: usize) -> Option<PluginInfo> {
 
 /// Makes the runtime calls `job` asks for. They take the engine lock, so they
 /// run before the settings lock is taken.
-pub fn act(job: &Job) {
+pub fn act(job: &mut Job, haptics: &mut super::haptics::Haptics) {
    match *job {
+      Job::Haptic(ref kind) => haptics.remember(kind),
+      Job::Radius(ref file, _, ref mut percent) => {
+         *percent = percent.filter(|&value| crate::themes::looks::set_radius(file, value));
+      },
       Job::Log => LOG_QUEUED.store(false, Ordering::Relaxed),
-      // The editor is multiline: Enter is a newline there, and Save saves.
-      Job::Submit(Field::Code(_))
-      | Job::NavigateTo(_)
-      | Job::Draft(..)
-      | Job::Refresh
-      | Job::ThemeChanged => {},
-      Job::Submit(field) => submit(field),
+      Job::NavigateTo(_) | Job::Draft(..) | Job::Refresh | Job::ThemeChanged => {},
+      Job::Chosen(ref name, ref key, ref value) => {
+         // Gone when the plugin offers other options by now.
+         let offered = phoenix_runtime::plugins()
+            .into_iter()
+            .find(|plugin| plugin.name == *name)
+            .and_then(|plugin| plugin.settings.into_iter().find(|setting| setting.key == *key))
+            .is_some_and(|setting| offers(&setting.control, value));
+         if offered {
+            haptics.play();
+            phoenix_runtime::set_setting(name, key, Chosen::Text(value.clone()));
+         }
+      },
+      Job::PickedIcon(ref picked) => {
+         match picked {
+            Ok(Some((file, bytes))) => icon_status(install_icon(file, bytes)),
+            Ok(None) => {},
+            Err(err) => {
+               log::error!("file picker: {err}");
+               icon_status(Err(format!("The file picker failed: {err}")));
+            },
+         }
+      },
       Job::PickedTheme(ref picked) => {
          let result = match picked {
             Ok(Some((file, bytes))) => crate::themes::looks::import(file, bytes),
@@ -72,21 +92,92 @@ pub fn act(job: &Job) {
             },
          }
       },
-      Job::Press(pressed) => press(pressed),
+      Job::Press(pressed) => {
+         if feedback(pressed) {
+            haptics.play();
+         }
+         press(pressed);
+      },
+   }
+}
+
+/// Whether select `control` has an option with `value`.
+fn offers(control: &Control, value: &str) -> bool {
+   matches!(control, Control::Select { options, .. }
+      if options.iter().any(|option| option.value == value))
+}
+
+const fn feedback(pressed: Press) -> bool {
+   matches!(
+      pressed,
+      Press::Toggle(_)
+         | Press::Setting(..)
+         | Press::OpenSelect(..)
+         | Press::Choose(..)
+         | Press::ToggleExpandComposer
+         | Press::ToggleStaff
+         | Press::ToggleRemoteShell
+         | Press::ToggleChannel
+         | Press::ToggleTheme(_)
+         | Press::SelectIconPack(_)
+         | Press::ThemeParam(..)
+         | Press::ToggleHideInstalled
+         | Press::OpenPlugin(_)
+         | Press::Listed(_)
+         | Press::RepoListed(..)
+   ) || {
+      #[cfg(target_os = "android")]
+      {
+         matches!(
+            pressed,
+            Press::ToggleDeveloperMode | Press::InstallDiscord(_)
+         )
+      }
+      #[cfg(not(target_os = "android"))]
+      {
+         false
+      }
    }
 }
 
 fn submit(field: Field) {
+   // The editor is multiline: Enter is a newline there, and Save saves.
+   if matches!(field, Field::Code(_)) {
+      return;
+   }
+   // Search boxes keep their text: "go" only dismisses the keyboard, and the
+   // next keystroke still filters.
+   if matches!(field, Field::Search(_)) {
+      if let Err(err) = crate::host::send(crate::host::Method::KeyboardDismiss, &[], Vec::new()) {
+         log::warn!("settings: the keyboard stays up: {err}");
+      }
+      return;
+   }
    let Some(draft) = settings().drafts.remove(&field) else {
+      #[cfg(target_os = "android")]
+      if field == Field::DiscordVersion {
+         let _ = crate::picker::toast("Enter an Android version code.");
+      }
       return;
    };
    let input = draft.trim();
    match field {
+      #[cfg(target_os = "android")]
+      Field::DiscordVersion => {
+         match phoenix_runtime::update::android::version_code(input) {
+            Ok(code) => crate::discord_update::start(Some(code)),
+            Err(message) => {
+               settings().drafts.insert(field, draft);
+               let _ = crate::picker::toast(message);
+            },
+         }
+      },
       Field::Eval if !input.is_empty() => phoenix_runtime::evaluate(input),
       Field::Install if !input.is_empty() => {
          installed(phoenix_runtime::install(input), input);
       },
       Field::ThemeUrl if !input.is_empty() => theme_status(crate::themes::looks::download(input)),
+      Field::IconUrl if !input.is_empty() => icon_status(download_icon(input)),
       Field::ThemeParam(theme, at) => pick_param(theme, at, |param, _| typed(param, input)),
       Field::Repository if !input.is_empty() => add_repo(draft.clone()),
       Field::Setting(index, at) => {
@@ -98,7 +189,11 @@ fn submit(field: Field) {
          };
          let value = match setting.control {
             Control::Text(_) | Control::Secret(_) => Chosen::Text(draft.clone()),
-            Control::Number(_) => {
+            Control::Color(_) => {
+               let digits = input.strip_prefix('#').unwrap_or(input);
+               Chosen::Text(format!("#{digits}"))
+            },
+            Control::Number(_) | Control::Slider { .. } => {
                let Ok(number) = input.parse::<f64>() else {
                   log::error!(
                      "[{}] {}: {input:?} is not a number",
@@ -118,15 +213,30 @@ fn submit(field: Field) {
          };
          phoenix_runtime::set_setting(&plugin.name, &setting.key, value);
       },
-      Field::Eval | Field::Install | Field::ThemeUrl | Field::Repository | Field::Code(_) => {},
+      Field::Eval
+      | Field::Install
+      | Field::ThemeUrl
+      | Field::IconUrl
+      | Field::Repository
+      | Field::Search(_)
+      | Field::Code(_) => {},
    }
 }
 
 #[expect(clippy::too_many_lines, reason = "one arm per press")]
 fn press(pressed: Press) {
    match pressed {
+      Press::Submit(field) => submit(field),
       Press::PickFile => crate::picker::pick(crate::settings::picked),
       Press::PickTheme => crate::picker::pick(crate::settings::picked_theme),
+      Press::PickAppIcon => {
+         #[cfg(target_os = "android")]
+         crate::app_icon::choose();
+      },
+      Press::RestoreAppIcon => {
+         #[cfg(target_os = "android")]
+         crate::app_icon::restore();
+      },
       Press::ExportList => export_list(),
       Press::ImportList => crate::picker::pick(import_list),
       Press::ToggleTheme(index) => toggle_theme(index),
@@ -188,6 +298,15 @@ fn press(pressed: Press) {
             _ => {},
          }
       },
+      Press::OpenSelect(index, at) => {
+         if let Some(plugin) = plugin(index)
+            && let Some(setting) = plugin.settings.get(at)
+            && let Control::Select { options, chosen } = &setting.control
+            && !options.is_empty()
+         {
+            crate::patches::menu::open_setting(&plugin.name, &setting.key, options, chosen);
+         }
+      },
       Press::Choose(index, at, option) => {
          if let Some(plugin) = plugin(index)
             && let Some(setting) = plugin.settings.get(at)
@@ -210,11 +329,39 @@ fn press(pressed: Press) {
          }
       },
       Press::SetLanguage(language) => set_language(language),
-      Press::ToggleStaff => phoenix_runtime::set_staff_enabled(!phoenix_runtime::staff_enabled()),
+      Press::ToggleExpandComposer => {
+         phoenix_runtime::set_expand_composer_enabled(!phoenix_runtime::expand_composer_enabled());
+         crate::patches::arrange_composer();
+      },
+      Press::ToggleStaff => {
+         phoenix_runtime::set_staff_enabled(!phoenix_runtime::staff_enabled());
+      },
       Press::ToggleRemoteShell => {
          phoenix_runtime::set_remote_shell_enabled(!phoenix_runtime::remote_shell_enabled());
       },
       Press::ToggleChannel => toggle_channel(),
+      #[cfg(target_os = "android")]
+      Press::ToggleDeveloperMode => {
+         if phoenix_runtime::developer_mode() {
+            crate::discord_update::disable_developer_mode();
+         } else {
+            std::thread::spawn(|| {
+               if confirm(
+                  "Enable Sunbird Developer Mode?",
+                  "Developer Mode unlocks unsupported tools, including installing unverified or \
+                   older Discord builds. These builds can break Sunbird patches or crash Discord. \
+                   You will not receive support while Developer Mode is enabled.",
+                  "Enable Developer Mode",
+               ) {
+                  phoenix_runtime::set_developer_mode(true);
+                  phoenix_runtime::refresh_settings();
+               }
+            });
+         }
+      },
+      Press::SelectIconPack(index) => select_icon_pack(index),
+      Press::DeleteIconPack(index) => delete_icon_pack(index),
+      Press::PickIcon => crate::picker::pick(crate::settings::picked_icon),
       Press::ToggleHideInstalled => {
          let mut settings = settings();
          settings.hide_installed = !settings.hide_installed;
@@ -225,11 +372,21 @@ fn press(pressed: Press) {
       },
       Press::StartDiscordUpdate => {
          #[cfg(target_os = "android")]
-         crate::discord_update::start();
+         crate::discord_update::start(None);
+      },
+      #[cfg(target_os = "android")]
+      Press::InstallDiscord(code) => crate::discord_update::start(Some(code)),
+      #[cfg(target_os = "android")]
+      Press::OpenDiscordUpdate if phoenix_runtime::developer_mode() => {
+         super::updater::fetch_versions();
       },
       Press::PluginEntry(id) => crate::js::settings_entry_pressed(id),
       Press::OpenMain
+      | Press::OpenPlugins
+      | Press::OpenUpdater
+      | Press::OpenImport(_)
       | Press::OpenThemes
+      | Press::OpenIconPack(_)
       | Press::OpenConsole
       | Press::OpenPlugin(_)
       | Press::OpenTheme(_)
@@ -286,6 +443,78 @@ fn import_list(picked: crate::picker::Picked) {
          log::error!("import plugin list: {err}");
          phoenix_runtime::toast(&i18n::args("Import failed: {}", &[&err]));
       },
+   }
+}
+
+/// Downloads the icon pack at `url` and shows it.
+fn download_icon(url: &str) -> Result<String, String> {
+   let home = phoenix_runtime::state()
+      .map(|state| state.home.clone())
+      .ok_or("Phoenix has not started")?;
+   let name = crate::icons::download(&home, url)?;
+   crate::icons::flush();
+   Ok(format!("Imported {name}"))
+}
+
+/// Installs the icon pack file the picker returned.
+fn install_icon(file: &str, bytes: &[u8]) -> Result<String, String> {
+   let home = phoenix_runtime::state()
+      .map(|state| state.home.clone())
+      .ok_or("Phoenix has not started")?;
+   let hint = file.trim_end_matches(".json");
+   let name = crate::icons::install(&home, hint, bytes)?;
+   crate::icons::flush();
+   Ok(format!("Imported {name}"))
+}
+
+/// Shows an icon import's outcome as a toast, and keeps a failure in the log.
+fn icon_status(result: Result<String, String>) {
+   match result {
+      Ok(done) => {
+         let _ = crate::picker::toast(&done);
+      },
+      Err(err) => {
+         log::error!("icons: {err}");
+         let _ = crate::picker::toast(&err);
+      },
+   }
+}
+
+/// Shows icon pack `index`, or Discord's own icons, and keeps it for the
+/// next start.
+fn select_icon_pack(index: Option<usize>) {
+   let folder = index.and_then(|index| {
+      crate::icons::packs()
+         .get(index)
+         .map(|pack| pack.folder.clone())
+   });
+   let Some(home) = phoenix_runtime::state().map(|state| state.home.clone()) else {
+      return;
+   };
+   let result = folder.map_or_else(
+      || crate::icons::set_active(&home, None),
+      |folder| crate::icons::toggle(&home, &folder),
+   );
+   if let Err(err) = result {
+      log::error!("icons: {err}");
+      return;
+   }
+   crate::icons::flush();
+}
+
+/// Deletes pack `index` and shows what is left.
+fn delete_icon_pack(index: usize) {
+   let Some(pack) = crate::icons::packs().get(index).cloned() else {
+      return;
+   };
+   let Some(home) = phoenix_runtime::state().map(|state| state.home.clone()) else {
+      return;
+   };
+   let result = crate::icons::remove(&home, &pack.folder);
+   crate::icons::flush();
+   if let Err(err) = result {
+      log::error!("icons: {err}");
+      let _ = crate::picker::toast(&err);
    }
 }
 
@@ -423,7 +652,9 @@ fn listed(index: usize) {
             phoenix_runtime::update::install_listed(&name)
          });
       },
-      Some(info) if info.installed => uninstall_listed(&info.name),
+      Some(info) if info.installed && !repos::sources().contains_key(&info.name) => {
+         uninstall_listed(&info.name);
+      },
       Some(_) => {},
    }
 }
@@ -540,6 +771,14 @@ fn add_repo(draft: String) {
 /// Asks before adding repository `input`, since its plugins run with the
 /// user's Discord session and nobody has checked them.
 fn confirm_repo(input: &str) -> bool {
+   confirm(
+      i18n::t("Add this repository?"),
+      &i18n::repository_warning(input, " "),
+      i18n::t("Add repository"),
+   )
+}
+
+fn confirm(title: &str, text: &str, action: &str) -> bool {
    use crate::patches::menu::{
       MenuItem,
       SheetBody,
@@ -553,15 +792,14 @@ fn confirm_repo(input: &str) -> bool {
       }
    };
    let body = SheetBody {
-      text:      i18n::repository_warning(input, " "),
+      text:      text.to_owned(),
       monospace: false,
       highlight: false,
    };
-   show(
-      Some(i18n::t("Add this repository?").to_owned()),
-      Some(body),
-      vec![item(i18n::t("Add repository"), true), item(i18n::t("Cancel"), false)],
-   ) == Some(0)
+   show(Some(title.to_owned()), Some(body), vec![
+      item(action, true),
+      item(i18n::t("Cancel"), false),
+   ]) == Some(0)
 }
 
 /// Runs `install` for plugin `name` off the worker, so the page shows the
@@ -618,7 +856,7 @@ fn installed(result: Result<Installed, phoenix_runtime::Error>, from: &str) {
          log::info!("{installed} from {from}");
          let done = i18n::installed(&installed);
          (
-            i18n::args("{}. It is on the Sunbird page now.", &[&done]),
+            i18n::args("{}. Find it in Plugins.", &[&done]),
             Color::String.argb(),
          )
       },

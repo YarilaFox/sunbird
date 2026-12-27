@@ -259,6 +259,7 @@ impl Patches {
          let skip_action_placement =
             self.match_prop_patches(&named, &created, &mut patch_ops, &mut list_updates);
          self.notify_watchers(&named);
+         self.answer_delete(&named, &mut patch_ops);
          self.learn(&named, &ops, &created);
          self.anchor(
             named,
@@ -268,6 +269,7 @@ impl Patches {
             &mut touched,
          );
          extra_deletes.extend(self.replace_names(&ops, &mut mine, &mut touched));
+         extra_deletes.extend(self.settle_textless(&ops, &mut mine, &mut touched));
       }
 
       let composer_slash = self
@@ -282,7 +284,7 @@ impl Patches {
          self.suggest(&mut extra);
       }
 
-      let hidden_ops = self.reconcile_hidden();
+      let settled = self.refresh_hidden();
       let slot_parents = self
          .slots
          .iter()
@@ -291,7 +293,7 @@ impl Patches {
       if touched.is_empty()
          && extra_deletes.is_empty()
          && extra.is_empty()
-         && hidden_ops.is_empty()
+         && settled.is_empty()
          && patch_ops.is_empty()
          && list_updates.is_empty()
          && !restored
@@ -329,7 +331,7 @@ impl Patches {
             ids: splice.extra_deletes,
          });
       }
-      out.extend(hidden_ops);
+      out.extend(settled);
       out.extend(extra);
       for pager in splice.left {
          out.extend(self.leave_tab(pager, None));
@@ -414,7 +416,7 @@ impl Patches {
             .unwrap_or_default()
             .to_owned();
          for target in Target::ALL {
-            if skip_action_placement && target == Target::Action {
+            if skip_action_placement && matches!(target, Target::Action | Target::ActionTop) {
                continue;
             }
             if !target.matches(&aid) {
@@ -429,6 +431,16 @@ impl Patches {
             }
             if let Some(parent) = self.place(target, id, mine) {
                touched.insert(parent);
+            }
+         }
+      }
+      for (id, (kind, _)) in created {
+         if **kind == ViewKind::Sheet {
+            for target in [Target::ChannelAction, Target::ChannelActionTop] {
+               self.anchors.entry(target).or_default().insert(*id);
+               if let Some(parent) = self.place(target, *id, mine) {
+                  touched.insert(parent);
+               }
             }
          }
       }
@@ -478,6 +490,9 @@ impl Patches {
       let (mut orphans, parents) = self.drop_deleted(deleted);
       touched.extend(parents);
       self.drop_held(deleted);
+      // A replacement modal may reuse the hidden one's id.
+      self.confirmations
+         .retain(|_, q| !deleted.contains(&q.modal) && !created.contains_key(&q.modal));
       let renamed = renamed
          .into_iter()
          .filter(|id| !created.contains_key(id) && self.mirror.exists(*id))

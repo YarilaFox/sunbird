@@ -58,6 +58,7 @@ use crate::{
    distro::{
       MAX_SIZE,
       hex,
+      staged_ready,
    },
 };
 
@@ -383,7 +384,7 @@ fn pinned() -> Result<State, String> {
       return Ok(State::ChannelInstall);
    }
    let dir = staging()?;
-   if dir.join(MANUAL).is_dir() {
+   if staged_ready(&dir.join(MANUAL)) {
       let label = fs::read_to_string(dir.join(MANUAL_LABEL))
          .ok()
          .map(|text| text.trim().to_owned())
@@ -399,7 +400,7 @@ fn pinned() -> Result<State, String> {
    if installed.is_some_and(|installed| installed >= pinned) {
       return Ok(State::Current);
    }
-   if dir.join(&pinned_distro.version).is_dir() {
+   if staged_ready(&dir.join(&pinned_distro.version)) {
       return Ok(State::Ready(format!("Discord {}", pinned_distro.version)));
    }
    Ok(State::Available(Distro::pinned(pinned_distro, None)))
@@ -415,7 +416,7 @@ pub fn can_download() -> bool {
 /// Whether `version` is unpacked and waiting for the launcher.
 #[must_use]
 pub fn is_staged(version: &str) -> bool {
-   parts(version).is_some() && staging().is_ok_and(|dir| dir.join(version).is_dir())
+   parts(version).is_some() && staging().is_ok_and(|dir| staged_ready(&dir.join(version)))
 }
 
 /// Removes the pinned builds waiting for the launcher, leaving a developer's
@@ -914,6 +915,9 @@ fn stage(distro: &Distro) -> Result<(), String> {
       fetch_package(distro, &package)?;
       set(State::Unpacking(distro.clone()));
       unpack(&package, &partial)?;
+      if !staged_ready(&partial) {
+         return Err("Discord's package has no client executable".to_owned());
+      }
       // The launcher only swaps in a folder carrying the marker, and
       // install-discord.sh reads the version from it.
       #[cfg(target_os = "linux")]

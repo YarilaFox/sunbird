@@ -40,9 +40,11 @@ use super::{
    VirtualRow,
    build_virtual_rows,
    invalidate_dms,
+   keybind_ids,
    state_lock,
 };
 use crate::{
+   composer::input,
    double_click::{
       BUTTON,
       LEFT,
@@ -53,6 +55,7 @@ use crate::{
       RawAnyElement,
       RcFnVtbl,
    },
+   headers::zoom_px,
 };
 
 const ALIGN_CENTER: u8 = 4;
@@ -91,6 +94,7 @@ static ORIG_RENDER_ITEM: OnceLock<RenderItemFn> = OnceLock::new();
 static ORIG_SYNC_LIST: OnceLock<SyncListFn> = OnceLock::new();
 static ORIG_ROW_HEIGHT: OnceLock<RowHeightFn> = OnceLock::new();
 static ORIG_IDS: OnceLock<IdsFn> = OnceLock::new();
+static KEYBIND_RETURN: OnceLock<usize> = OnceLock::new();
 static MOVES: OnceLock<MouseMove> = OnceLock::new();
 
 #[derive(Default)]
@@ -175,6 +179,7 @@ thread_local! {
    /// layout change only rebuilds the snapshot on a pass's first read.
    static PASS_START: Cell<bool> = const { Cell::new(false) };
    static SNAPSHOT: RefCell<Snapshot> = RefCell::new(Snapshot::default());
+   static KEYBIND_IDS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 struct RewriteGuard;
@@ -231,11 +236,25 @@ unsafe fn ids_detour(channels: *mut c_void, app: *mut c_void, returns_to: usize)
    // SAFETY: `orig` is the trampoline of `private_channel_ids`, called with the
    // arguments Discord passed it.
    let raw = unsafe { orig(channels, app) };
-   if REWRITE_DEPTH.get() == 0 || returns_to == info.prefetch_return {
+   let keybind = KEYBIND_RETURN.get() == Some(&returns_to) && input::tracks_channel();
+   if !keybind && (REWRITE_DEPTH.get() == 0 || returns_to == info.prefetch_return) {
       return raw;
    }
    // SAFETY: Discord's own slice, live while the caller borrows `channels`.
    let raw_ids = unsafe { &*raw };
+   if keybind {
+      let state = state_lock();
+      let Some(layout) = &state.layout else {
+         return raw;
+      };
+      let ids = keybind_ids(raw_ids, layout, input::drawn_channel());
+      drop(state);
+      // Discord copies the ids into its own list as soon as this returns.
+      return KEYBIND_IDS.with_borrow_mut(|held| {
+         *held = ids;
+         ptr::from_ref(held.as_slice())
+      });
+   }
    let pass_start = PASS_START.replace(false);
    let state = state_lock();
    let Some(layout) = &state.layout else {
@@ -334,8 +353,16 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
+   match crate::located::DM_KEYBIND_RETURN.get(ix) {
+      Ok(returns_to) => {
+         let _ = KEYBIND_RETURN.set(returns_to);
+      },
+      Err(err) => log::warn!("desktop dm_list: {err}; keybinds keep Discord's DM order"),
+   }
    // SAFETY: runs from `prepare` before Discord UI threads start.
    if unsafe { install_hooks(image, found) }.is_some() {
+      // Only x86 builds have a mouse-move locator for dragging rows.
+      #[cfg(x86_desktop)]
       if let Ok(moves) = crate::located::get("scroll::mouse_move", || {
          phoenix_sigs::locate::scroll::mouse_move(ix)
       }) && moves.left.is_some()
@@ -411,7 +438,7 @@ unsafe extern "C" fn row_height_detour(
       && index + 1 < total_len
    {
       match row_at(index, top_count) {
-         Some(VirtualRow::Category { .. }) => return CATEGORY_HEADER_HEIGHT,
+         Some(VirtualRow::Category { .. }) => return zoom_px(CATEGORY_HEADER_HEIGHT),
          Some(VirtualRow::CollapsedEmpty) => return 0.0,
          // SAFETY: the native header's own height, at its own index.
          Some(VirtualRow::DmHeader { .. }) => {
@@ -832,9 +859,9 @@ fn write_category_header(
 
    gpui::style_div(&mut row, |s| {
       s.length(s.at.size[0], gpui::W_FULL);
-      s.length(s.at.size[1], gpui::gpui_px(CATEGORY_HEADER_HEIGHT));
+      s.length(s.at.size[1], gpui::at_zoom(CATEGORY_HEADER_HEIGHT));
       s.set(s.at.align_items, ALIGN_CENTER);
-      s.pad_xy(10.0, 2.0);
+      s.pad_xy(zoom_px(10.0), zoom_px(2.0));
       s.lengths(&s.at.corner_radii, gpui::gpui_px(4.0));
       if is_source {
          s.float(s.at.opacity, 0.45);
@@ -863,8 +890,8 @@ fn write_category_header(
       return false;
    };
    gpui::style_div(&mut label, |s| {
-      s.length(s.at.font_size, gpui::gpui_px(11.5));
-      s.length(s.at.line_height, gpui::gpui_px(16.0));
+      s.length(s.at.font_size, gpui::at_zoom(11.5));
+      s.length(s.at.line_height, gpui::at_zoom(16.0));
       s.hsla(s.at.text_color, text_hsla);
       s.float(s.at.flex_shrink, 1.0);
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);

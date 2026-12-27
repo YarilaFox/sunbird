@@ -1,5 +1,4 @@
-//! A "Sunbird" row in Discord's Settings that opens phoenix's own
-//! pages.
+//! Sunbird pages in Discord's Settings.
 //!
 //! Phoenix builds its UI as a stream of UI-op batches from Rust to Java. This
 //! module rewrites those batches to splice in nodes built from Phoenix's own
@@ -11,6 +10,7 @@ mod batch;
 mod cards;
 mod code;
 mod console;
+mod haptics;
 mod pages;
 mod plugin;
 mod render;
@@ -26,6 +26,7 @@ use std::{
       HashSet,
    },
    sync::{
+      Arc,
       LazyLock,
       Mutex,
       MutexGuard,
@@ -44,12 +45,17 @@ use std::{
    thread,
 };
 
+pub use haptics::observe_haptic;
 use phoenix_runtime::PluginInfo;
+use phoenix_themes::mobile::{
+   MAX_RADIUS,
+   RADIUS_STEP,
+};
 use phoenix_ui_mobile::{
    Op,
    Props,
-   encode,
 };
+pub use rows::is_radius;
 
 use crate::{
    bridge::{
@@ -70,29 +76,35 @@ use crate::{
    },
 };
 
-pub use rows::is_radius;
-
-const FIRST_ID: i32 = 0x5000_0000;
+pub const FIRST_ID: i32 = 0x5000_0000;
 /// The host drops motion slots at or above 65536, and Rust counts its own up
 /// from 0, so phoenix takes them downward from the top.
 const SLOT_END: i32 = 1 << 16;
-/// The Settings row and the page it opens.
-const TITLE: &str = "Sunbird";
-const ICON_PLUGIN: &str = "res://ic_mana_puzzle_piece_plus";
+
+// These are Phoenix asset names, including on Android builds that ship
+// most icons in libapp instead of the density split.
+const ICON_PLUGIN: &str = "res://ic_mana_puzzle_piece";
 pub const ICON_CHECK: &str = "res://ic_mana_checkmark_large";
-const ICON_RELOAD: &str = "res://ic_mana_puzzle_piece_retry";
-const ICON_UNINSTALL: &str = "res://ic_mana_puzzle_piece_minus";
-const ICON_CONSOLE: &str = "res://ic_mana_angle_brackets";
-const ICON_FILE: &str = "res://ic_mana_image_file_up";
-const ICON_THEMES: &str = "res://ic_mana_paintbrush_thick";
+const ICON_RELOAD: &str = "res://ic_mana_retry";
+const ICON_UNINSTALL: &str = "res://ic_mana_trash";
+const ICON_CONSOLE: &str = "res://ic_mana_bug";
+const ICON_FILE: &str = "res://ic_mana_file_up";
+const ICON_THEMES: &str = "res://ic_mana_paint_palette";
+const ICON_SETTINGS: &str = "res://ic_mana_settings";
+const ICON_SEARCH: &str = "res://ic_mana_magnifying_glass";
 const ICON_EXPORT: &str = "res://ic_mana_cloud_upload";
+
 /// Plugins are named by their index in [`phoenix_runtime::plugins`] as of the
 /// last render, which every install follows with a fresh one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Press {
    OpenMain,
+   OpenPlugins,
+   OpenUpdater,
    OpenConsole,
    OpenInstall,
+   OpenImport(Import),
+   Submit(Field),
    OpenPlugin(usize),
    /// A plugin's code page, and saving what it holds.
    EditCode(usize),
@@ -116,7 +128,9 @@ enum Press {
    Uninstall(usize),
    /// A plugin's switch or button, by its index in [`PluginInfo::settings`].
    Setting(usize, usize),
-   /// Option `option` of a plugin's select setting.
+   /// A plugin's select setting, which opens the sheet of its options.
+   OpenSelect(usize, usize),
+   /// Option `option` of a plugin's multi-select setting.
    Choose(usize, usize, usize),
    /// Asks the site for Sunbird and plugin updates, and on Android for a
    /// newer Discord.
@@ -128,9 +142,22 @@ enum Press {
    /// The page that updates Discord itself, and starting that update.
    OpenDiscordUpdate,
    StartDiscordUpdate,
+   #[cfg(target_os = "android")]
+   InstallDiscord(u32),
+   #[cfg(target_os = "android")]
+   ToggleDeveloperMode,
    /// A progress bar's track, which reports its width for its fill's spring.
    Measure,
    OpenThemes,
+   /// A pack card: shows pack `index` of [`crate::icons::packs`], or
+   /// Discord's own icons for `None`.
+   SelectIconPack(Option<usize>),
+   /// Imports an icon pack from a file the picker returns.
+   PickIcon,
+   /// A pack's page, by its index in [`crate::icons::packs`].
+   OpenIconPack(usize),
+   /// Deletes a pack by the same index.
+   DeleteIconPack(usize),
    /// A theme's page, by its index in [`crate::themes::looks::list`].
    OpenTheme(usize),
    /// Shows a theme by the same index, or Discord's colors when it is showing.
@@ -142,6 +169,11 @@ enum Press {
    PickTheme,
    /// A language pick, `None` to follow the phone's.
    SetLanguage(Option<phoenix_runtime::language::Language>),
+   ToggleExpandComposer,
+   /// Picks the image to show as Discord's launcher icon, and goes back to
+   /// Discord's own. Both rebuild the installed APK, on Android only.
+   PickAppIcon,
+   RestoreAppIcon,
    ToggleStaff,
    ToggleRemoteShell,
    /// Switches between the stable and prerelease update channels.
@@ -156,13 +188,17 @@ enum Press {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PageKind {
    Main,
+   Plugins,
+   Updater,
    Console,
    Install,
+   Import(Import),
    Plugin(usize),
    Code(usize),
    DiscordUpdate,
    Themes,
    Theme(usize),
+   IconPack(usize),
 }
 
 /// What the UI thread hands to the worker. UI ops must not be sent from the
@@ -172,22 +208,47 @@ enum Job {
    NavigateTo(usize),
    /// A text field's contents after an edit.
    Draft(Field, String),
-   Submit(Field),
+   /// File, slider node, and the requested percent (cleared if saving failed).
+   Radius(Arc<str>, i32, Option<u16>),
+   Haptic(Box<str>),
    Log,
    /// The file picker's answer, for a plugin or a theme.
    Picked(crate::picker::Picked),
    PickedTheme(crate::picker::Picked),
+   PickedIcon(crate::picker::Picked),
+   /// The value picked for a plugin's select setting, by its name and the
+   /// setting's key: the settings can change while the sheet is open.
+   Chosen(String, String, String),
    /// Something the open pages show changed.
    Refresh,
    /// Phoenix redrawn Settings for another light/dark theme.
    ThemeChanged,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Import {
+   Plugin,
+   Theme,
+   Icons,
+   Repositories,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Search {
+   Plugins,
+   Catalog,
+   Themes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Field {
    Eval,
+   #[cfg(target_os = "android")]
+   DiscordVersion,
    Install,
    ThemeUrl,
+   IconUrl,
+   Search(Search),
    /// A number or color `@param`, indexed like [`Press::ThemeParam`].
    ThemeParam(usize, usize),
    /// A plugin repository to add.
@@ -199,13 +260,14 @@ enum Field {
 }
 
 /// Nodes updated in place, so typing is not interrupted.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Slot {
    Input(Field),
    Log,
+   Radius(Arc<str>),
 }
 
-/// The "Sunbird" row in the Settings list.
+/// The Sunbird section in the Settings list.
 struct Entry {
    root: i32,
    ids:  Vec<i32>,
@@ -216,7 +278,6 @@ struct Page {
    ids:      Vec<i32>,
    kind:     PageKind,
    content:  i32,
-   sections: Vec<i32>,
    slots:    Vec<(i32, Slot)>,
    /// The built sections, to update in place when a rerender keeps their shape.
    trees:    Vec<Tree>,
@@ -338,11 +399,17 @@ pub fn start() {
    }
    bridge::install(Box::new(SettingsSink));
    thread::spawn(move || {
-      for job in receiver {
-         act(&job);
+      let mut haptics = haptics::Haptics::load();
+      for mut job in receiver {
+         act(&mut job, &mut haptics);
          let plugins = matches!(
             job,
-            Job::Press(_) | Job::Submit(_) | Job::Picked(_) | Job::PickedTheme(_) | Job::Refresh
+            Job::Press(_)
+            | Job::Picked(_)
+            | Job::PickedTheme(_)
+            | Job::PickedIcon(_)
+            | Job::Chosen(..)
+            | Job::Refresh
          )
          .then(phoenix_runtime::plugins);
          let ops = {
@@ -361,10 +428,14 @@ pub fn start() {
                   .collect::<Vec<_>>();
                state.drafts.retain(|field, _| {
                   match *field {
+                     #[cfg(target_os = "android")]
+                     Field::DiscordVersion => true,
                      Field::Eval
                      | Field::Install
                      | Field::Repository
                      | Field::ThemeUrl
+                     | Field::IconUrl
+                     | Field::Search(_)
                      | Field::ThemeParam(..) => true,
                      Field::Setting(index, _) | Field::Code(index) => {
                         old.get(index)
@@ -381,13 +452,15 @@ pub fn start() {
             }
             ops
          };
-         if !ops.is_empty() && !bridge::apply_ops(&encode(&ops)) {
+         if !ops.is_empty() && !bridge::apply_ops(ops) {
             log::warn!("settings: the UI update did not apply");
          }
       }
    });
    #[cfg(target_os = "android")]
    thread::spawn(|| {
+      // Reads the APK here, so the General page finds it read.
+      crate::app_icon::installed();
       // Sunbird's banner first, since a banner replaces the one showing.
       phoenix_runtime::update::check_and_notify();
       crate::discord_update::check();
@@ -396,11 +469,11 @@ pub fn start() {
    phoenix_runtime::update::check();
 }
 
-/// Opens the Discord update page on the worker, over the main page.
+/// Opens the Discord update page on the worker, over Updater.
 #[cfg(target_os = "android")]
 fn open_discord_update() {
    if let Some(worker) = WORKER.get() {
-      let _ = worker.send(Job::Press(Press::OpenMain));
+      let _ = worker.send(Job::Press(Press::OpenUpdater));
       let _ = worker.send(Job::Press(Press::OpenDiscordUpdate));
    }
 }
@@ -457,6 +530,17 @@ fn plugin_entries() -> Vec<(u64, String, String)> {
       .collect()
 }
 
+/// A new paint or base changes the entry and navigator shell too.
+pub fn repaint() {
+   send(Job::ThemeChanged);
+}
+
+/// Sets select setting `key` of `plugin` to `value`, from the sheet of its
+/// options.
+pub fn choose(plugin: String, key: String, value: String) {
+   send(Job::Chosen(plugin, key, value));
+}
+
 /// Rebuilds the open pages, for state that changed outside them.
 pub fn refresh() {
    if let Some(worker) = WORKER.get() {
@@ -484,6 +568,11 @@ pub fn picked(picked: crate::picker::Picked) {
 /// Hands the file picker's answer for a theme to the worker.
 pub fn picked_theme(picked: crate::picker::Picked) {
    send(Job::PickedTheme(picked));
+}
+
+/// Hands the file picker's answer for an icon pack to the worker.
+pub fn picked_icon(picked: crate::picker::Picked) {
+   send(Job::PickedIcon(picked));
 }
 
 fn send(job: Job) {
