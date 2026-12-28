@@ -133,7 +133,26 @@ const fn russian_form(
 )]
 fn spanish(english: &str) -> Option<&'static str> {
    Some(match english {
+      // First launch
+      "Welcome to Sunbird" => "Te damos la bienvenida a Sunbird",
+      "Sunbird is running inside Discord. Choose how it starts; you can change this \
+       any time in User Settings -> Sunbird -> General." =>
+         "Sunbird se ejecuta dentro de Discord. Elige cómo se inicia. Puedes cambiarlo en \
+          cualquier momento en Ajustes de usuario -> Sunbird -> General.",
+
       // General
+      "General" => "General",
+      "Chat" => "Chat",
+      "Expand long drafts" => "Ampliar los borradores largos",
+      "Use the full width below plugin buttons when your message wraps." =>
+         "Usa todo el ancho debajo de los botones de los complementos si el mensaje ocupa varias \
+          líneas.",
+      "Download the newest Sunbird loader and update plugins each time the launcher starts \
+       Discord." =>
+         "Descarga el último cargador de Sunbird y actualiza los complementos cada vez que el \
+          lanzador inicia Discord.",
+      "Could not save Sunbird's settings: {}" =>
+         "No se pudieron guardar los ajustes de Sunbird: {}",
       "Language" => "Idioma",
       "Follow Discord" => "Seguir a Discord",
       "The language Sunbird's settings use. Following Discord changes with Discord's language." =>
@@ -370,6 +389,8 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Partial Desktop" => "Parcial en escritorio",
 
       // Plugins
+      "Search plugins" => "Buscar complementos",
+      "{}. Find it in Plugins." => "{}. Lo encontrarás en Complementos.",
       "Open Plugin Catalog to install plugins." =>
          "Abre el catálogo de complementos para instalar algunos.",
       "No plugins match the current filters." =>
@@ -403,6 +424,7 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Nothing here" => "No hay nada aquí",
 
       // Catalog
+      "Repositories" => "Repositorios",
       "Add Repository" | "Add repository" => "Añadir repositorio",
       "Remove Repository" | "Remove repository" => "Eliminar repositorio",
       "Add this repository?" => "¿Añadir este repositorio?",
@@ -493,6 +515,40 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Send" => "Enviar",
 
       // Themes
+      "Custom Color" => "Color personalizado",
+      "Background color" => "Color de fondo",
+      "Use the gear to pick a color for light and dark mode." =>
+         "Usa el engranaje para elegir un color para los modos claro y oscuro.",
+      "Import Theme (.css, .json, .zip) or Icon Pack (.json)" =>
+         "Importar tema (.css, .json, .zip) o paquete de iconos (.json)",
+      "Themes and Icon Packs" => "Temas y paquetes de iconos",
+      "Theme or icon pack link (https://...)" => "Enlace al tema o paquete de iconos (https://...)",
+      "Install from File or ZIP" => "Instalar desde un archivo o ZIP",
+      "Import an icon pack from a link or a file, or put one in the icon-packs folder." =>
+         "Importa un paquete de iconos desde un enlace o archivo, o colócalo en la carpeta \
+          icon-packs.",
+      "Auto-update themes" => "Actualizar temas automáticamente",
+      "Check HTTPS links when Discord starts. Locally edited themes stay unchanged." =>
+         "Comprueba los enlaces HTTPS al iniciar Discord. Los temas editados localmente no se \
+          modifican.",
+      "{} is larger than {} bytes" => "{} supera los {} bytes",
+      "Icon pack {} on" => "Paquete de iconos {} activado",
+      "Icon pack {} off" => "Paquete de iconos {} desactivado",
+      "Icon pack {} is off" => "El paquete de iconos {} está desactivado",
+      "{} icons" => "Iconos: {}",
+      "Author: {}" => "Autor: {}",
+      "Version: {}" => "Versión: {}",
+      "Folder: icon-packs/{}" => "Carpeta: icon-packs/{}",
+      "{} icon pack" => "Paquete de iconos {}",
+      "Delete icon pack {}?" => "¿Eliminar el paquete de iconos {}?",
+      "The pack is removed from the icon-packs folder. Import it again to get it back." =>
+         "El paquete se eliminará de la carpeta icon-packs. Vuelve a importarlo para recuperarlo.",
+      "Icon pack" => "Paquete de iconos",
+      "Icon packs" => "Paquetes de iconos",
+      "Icons" => "Iconos",
+      "Folder" => "Carpeta",
+      "Description" => "Descripción",
+      "Corner radius: {}%" => "Radio de las esquinas: {}%",
       "Import a .theme.css file or link, or put one in the themes folder." =>
          "Importa un archivo o enlace .theme.css, o coloca uno en la carpeta de temas.",
       "One theme shows at a time. Turning it off brings back Discord's colors." =>
@@ -600,6 +656,24 @@ fn spanish(english: &str) -> Option<&'static str> {
          "No se pudo reiniciar sin complementos: {}",
 
       // Mobile settings
+      "Expand message box" => "Ampliar el cuadro de mensaje",
+      "Move the message box above plugin buttons when text no longer fits beside them" =>
+         "Mueve el cuadro de mensaje encima de los botones de los complementos cuando el texto \
+          ya no quepa a su lado",
+      "App icon" => "Icono de la aplicación",
+      "Icon" => "Icono",
+      "Discord's" => "El de Discord",
+      "Custom image" => "Imagen personalizada",
+      "Choose image" => "Elegir imagen",
+      "Use Discord's icon" => "Usar el icono de Discord",
+      "Installed Discord" => "Versión instalada de Discord",
+      "Changing the icon, Android's installer opens when it is ready." =>
+         "Cambiando el icono. El instalador de Android se abrirá cuando esté listo.",
+      "Android's installer has it. Tap Update there, then open Discord again." =>
+         "Pulsa Actualizar en el instalador de Android y vuelve a abrir Discord.",
+      "To go back to Discord's icon, patch Discord again without one." =>
+         "Para recuperar el icono de Discord, vuelve a aplicar el parche sin elegir un icono.",
+      "registry pointer swap" => "sustitución del puntero en el registro",
       "Back" => "Atrás",
       "Console" => "Consola",
       "Debug" => "Depuración",
@@ -617,7 +691,10 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Discord API reads" => "Lecturas de la API de Discord",
       "Discord API writes" => "Escrituras de la API de Discord",
       "Web requests" => "Solicitudes web",
+      "Plugin database" => "Base de datos del complemento",
+      "Save files" => "Guardar archivos",
       "Messages" => "Mensajes",
+      "Global shortcuts" => "Atajos de teclado globales",
       "Hooks" => "Hooks",
       "Native code" => "Código nativo",
       "every event and the message cache" => "todos los eventos y la caché de mensajes",
@@ -627,7 +704,12 @@ fn spanish(english: &str) -> Option<&'static str> {
       "read anything as you" => "leer cualquier cosa como tú",
       "change anything as you" => "cambiar cualquier cosa como tú",
       "any host" => "cualquier host",
+      "read and write its own SQLite database" =>
+         "leer y escribir en su propia base de datos SQLite",
+      "write new files in Sunbird's exports folder" =>
+         "crear archivos en la carpeta de exportaciones de Sunbird",
       "read and rewrite" => "leer y reescribir",
+      "keys pressed in any app" => "teclas pulsadas en cualquier aplicación",
       "full access" => "acceso total",
       "runs its own code, unchecked" => "ejecuta su propio código sin control",
       "Plugin" => "Complemento",
@@ -664,6 +746,7 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Download Discord" => "Descargar Discord",
       "Download {}" => "Descargar {}",
       "Download the Sunbird loader" => "Descargar el cargador de Sunbird",
+      "Patch and sign" => "Aplicar el parche y firmar",
       "Download and install · {} MB" => "Descargar e instalar · {} MB",
       "Checked for Sunbird · {} MB" => "Comprobado para Sunbird · {} MB",
       "A newer Discord is ready" => "Hay un Discord más reciente listo",
@@ -813,6 +896,13 @@ fn spanish(english: &str) -> Option<&'static str> {
       "{} (Unsupported)" => "{} (no compatible)",
 
       // Mobile themes
+      "Install from a link" => "Instalar desde un enlace",
+      "Import a theme" => "Importar un tema",
+      "Import an icon pack" => "Importar un paquete de iconos",
+      "Import a file or ZIP" => "Importar un archivo o ZIP",
+      "Search themes and icon packs" => "Buscar temas y paquetes de iconos",
+      "No themes or icon packs yet" => "Aún no hay temas ni paquetes de iconos",
+      "No themes or icon packs found" => "No se encontraron temas ni paquetes de iconos",
       "Import a file" => "Importar un archivo",
       "Import from a link" => "Importar desde un enlace",
       "No themes yet" => "Aún no hay temas",

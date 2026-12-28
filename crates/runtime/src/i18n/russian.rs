@@ -13,7 +13,6 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Use the full width below plugin buttons when your message wraps." => "Растягивать поле ввода под кнопками плагинов, когда сообщение занимает несколько строк.",
       "Download the newest Sunbird loader and update plugins each time the launcher starts Discord." => "Скачивать последнюю версию загрузчика Sunbird и обновлять плагины при каждом запуске Discord.",
       "Theme or icon pack link (https://...)" => "Ссылка на тему или набор значков (https://...)",
-      "Import a theme file, ZIP or link, or copy a theme folder into Themes." => "Выберите файл темы, ZIP-архив или ссылку либо скопируйте папку темы в Themes.",
       "Install from File or ZIP" => "Установить из файла или ZIP",
       "Icon packs" => "Наборы значков",
       "No themes or icon packs yet" => "Пока нет тем и наборов значков",
@@ -389,6 +388,13 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Send" => "Отправить",
 
       // Themes
+      "Custom Color" => "Свой цвет",
+      "Background color" => "Цвет фона",
+      "Use the gear to pick a color for light and dark mode." =>
+         "Нажмите на шестерёнку, чтобы выбрать цвет для светлого и тёмного режимов.",
+      "Import Theme (.css, .json, .zip) or Icon Pack (.json)" =>
+         "Импорт темы (.css, .json, .zip) или набора значков (.json)",
+      "Themes and Icon Packs" => "Темы и наборы значков",
       "Import a .theme.css file or link, or put one in the themes folder." =>
          "Добавьте файл .theme.css с устройства, по ссылке или через папку тем.",
       "One theme shows at a time. Turning it off brings back Discord's colors." =>
@@ -507,7 +513,10 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Discord API reads" => "Чтение через API Discord",
       "Discord API writes" => "Запись через API Discord",
       "Web requests" => "Веб-запросы",
+      "Plugin database" => "База данных плагина",
+      "Save files" => "Сохранение файлов",
       "Messages" => "Сообщения",
+      "Global shortcuts" => "Глобальные сочетания клавиш",
       "Hooks" => "Перехватчики",
       "Native code" => "Нативный код",
       "every event and the message cache" => "все события и кеш сообщений",
@@ -518,7 +527,11 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "read anything as you" => "чтение любых данных от вашего имени",
       "change anything as you" => "изменение любых данных от вашего имени",
       "any host" => "любой сервер",
+      "read and write its own SQLite database" => "чтение и изменение своей базы данных SQLite",
+      "write new files in Sunbird's exports folder" =>
+         "создание файлов в папке экспорта Sunbird",
       "read and rewrite" => "чтение и изменение",
+      "keys pressed in any app" => "нажатия клавиш в любом приложении",
       "full access" => "полный доступ",
       "runs its own code, unchecked" => "выполнение собственного кода без проверки",
       "Plugin" => "Плагин",
@@ -555,6 +568,7 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Download Discord" => "Скачать Discord",
       "Download {}" => "Скачать {}",
       "Download the Sunbird loader" => "Скачать загрузчик Sunbird",
+      "Patch and sign" => "Применить патч и подписать",
       "Download and install · {} MB" => "Скачать и установить · {} МБ",
       "Checked for Sunbird · {} MB" => "Проверено с Sunbird · {} МБ",
       "A newer Discord is ready" => "Доступна новая версия Discord",

@@ -6,6 +6,7 @@ pub mod http;
 mod intercept;
 mod lockdown;
 pub mod messages;
+mod secrets;
 mod settings;
 mod source_error;
 mod storage;
@@ -97,6 +98,7 @@ use crate::{
       },
       lockdown::lockdown,
       messages::messages_object,
+      secrets::secrets_object,
       settings::{
          Definition,
          settings_object,
@@ -292,7 +294,7 @@ struct Choices<'a> {
    expand_composer: bool,
    #[cfg(any(target_os = "android", test))]
    developer_mode:  bool,
-   /// The selected UI language code, or None to follow the system.
+   /// The selected UI language code, or None to follow Discord.
    language: Option<String>,
 }
 
@@ -719,6 +721,7 @@ impl Engine {
          registry.switches.borrow_mut().remove(name);
          registry.defined.borrow_mut().remove(name);
          registry.granted.borrow_mut().remove(name);
+         crate::secrets::unload_js(name);
          registry
             .pending
             .borrow_mut()
@@ -883,15 +886,20 @@ impl Engine {
          crate::Uninstalled::RestoredBundled
       } else {
          self.plugins.remove(name);
-         self.with(|ctx| {
-            if let Some(registry) = ctx.userdata::<Registry<'_>>() {
-               registry.chosen.borrow_mut().remove(name);
-            }
-         });
+         self.forget_settings(name);
          crate::Uninstalled::Removed
       };
       self.save_choices();
       outcome
+   }
+
+   /// Drops what the user set in `name`, also when it is a wasm plugin.
+   pub fn forget_settings(&self, name: &str) {
+      self.with(|ctx| {
+         if let Some(registry) = ctx.userdata::<Registry<'_>>() {
+            registry.chosen.borrow_mut().remove(name);
+         }
+      });
    }
 
    /// Unloads `name` for its wasm build, which keeps its settings and replaces
@@ -1208,6 +1216,7 @@ fn api<'js>(
    )?;
    api.set("log", log_object(ctx, plugin)?)?;
    api.set("storage", storage(ctx, plugin)?)?;
+   api.set("secrets", secrets_object(ctx, plugin, permissions)?)?;
    api.set("settings", settings_object(ctx, plugin)?)?;
    let name = plugin.to_owned();
    api.set(
@@ -1495,6 +1504,7 @@ mod tests {
       fs::create_dir_all(&dir).unwrap();
       fs::write(dir.join("custom-folder-icons.wasm"), []).unwrap();
       let old = r#"{
+         "language": "ru",
          "enabled": ["plain-folder-icons", "other"],
          "disabled": ["custom-folder-icons", "better-folders", "off"],
          "settings": {
@@ -1510,6 +1520,7 @@ mod tests {
          BTreeSet::from(["better-folders".into(), "other".into()])
       );
       assert_eq!(saved.disabled, BTreeSet::from(["off".into()]));
+      assert_eq!(saved.language.as_deref(), Some("ru"));
       assert!(saved.staff);
       assert_eq!(saved.settings.len(), 1);
       assert_eq!(

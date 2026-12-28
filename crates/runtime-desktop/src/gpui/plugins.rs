@@ -1,6 +1,8 @@
 //! The Plugins tab: one toolbar for search, install and bulk actions, then an
 //! equal-height card grid.
 
+use std::sync::Arc;
+
 use phoenix_runtime::{
    PluginInfo,
    i18n,
@@ -67,25 +69,27 @@ pub(super) fn render_tab(
    };
    let (root, query) = super::page::toolbar(b, root, search, &dropdown, toolbar_actions(b));
 
-   let cards = plugins
+   let listed = plugins
       .iter()
       .filter(|plugin| {
          ui.filter.keeps(plugin)
             && matches_query(&plugin.name, plugin.header.description.as_deref(), &query)
       })
-      .map(|plugin| card(b, plugin))
-      .collect();
+      .collect::<Vec<_>>();
+   let names = listed.iter().map(|plugin| plugin.name.clone()).collect();
+   let cards = listed.into_iter().map(|plugin| card(b, plugin)).collect();
    let empty = if plugins.is_empty() {
       i18n::t("Open Plugin Catalog to install plugins.")
    } else {
       i18n::t("No plugins match the current filters.")
    };
-   b.push_div(root, grid(b, i18n::t("Plugins"), cards, empty, Some(bulk_links(b))))
+   b.push_div(root, grid(b, i18n::t("Plugins"), cards, empty, Some(bulk_links(b, &names))))
 }
 
 /// Enable All and Disable All as small green and red chips beside the plugin
-/// count, like the site's All and None.
-fn bulk_links(b: &Builder) -> RawDiv {
+/// count, like the site's All and None. They switch the plugins in `names`, the
+/// ones the search and the filter list.
+fn bulk_links(b: &Builder, names: &Arc<[String]>) -> RawDiv {
    let mut links = b.h_row(8.0, false);
    for (label, on, color) in [
       (i18n::t("Enable All"), true, b.theme.positive),
@@ -97,7 +101,7 @@ fn bulk_links(b: &Builder) -> RawDiv {
             s.lengths(&s.at.corner_radii, gpui_px(4.0));
             s.solid_background(Theme::alpha(color, 0.14));
          });
-         links = b.push_div(links, b.clickable(chip, Action::SetAllPlugins(on)));
+         links = b.push_div(links, b.clickable(chip, Action::SetPlugins(Arc::clone(names), on)));
       }
    }
    links
@@ -188,8 +192,7 @@ fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
       if !desc.is_empty() {
          desc.push_str(" · ");
       }
-      desc.push_str("Error: ");
-      desc.push_str(err);
+      desc.push_str(&i18n::args("Error: {}", &[err]));
    }
    let broken = plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty();
    let badge = if broken {
