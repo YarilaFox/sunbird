@@ -18,11 +18,14 @@ pub enum Method {
    HapticsPerform,
    UpdatesRestart,
    WebFrameOpen,
+   WebSocketClose,
+   WebSocketDropEarly,
+   WebSocketOpen,
    RnStringsSetLocale,
 }
 
 impl Method {
-   pub const ALL: [Self; 14] = [
+   pub const ALL: [Self; 17] = [
       Self::NetworkingRequest,
       Self::LinkingOpenUrl,
       Self::SystemOverlayToast,
@@ -36,6 +39,9 @@ impl Method {
       Self::HapticsPerform,
       Self::UpdatesRestart,
       Self::WebFrameOpen,
+      Self::WebSocketClose,
+      Self::WebSocketDropEarly,
+      Self::WebSocketOpen,
       Self::RnStringsSetLocale,
    ];
 
@@ -55,6 +61,9 @@ impl Method {
          Self::HapticsPerform => "Haptics.perform",
          Self::UpdatesRestart => "Updates.restart",
          Self::WebFrameOpen => "WebFrame.open",
+         Self::WebSocketClose => "WebSocket.close",
+         Self::WebSocketDropEarly => "WebSocket.dropEarly",
+         Self::WebSocketOpen => "WebSocket.open",
          Self::RnStringsSetLocale => "RnStrings.setLocale",
       }
    }
@@ -118,6 +127,7 @@ pub enum Field {
    Handle,
    Handles,
    Name,
+   Size,
    Denied,
    Delay,
    Dark,
@@ -136,7 +146,7 @@ pub enum Field {
 }
 
 impl Field {
-   pub const ALL: [Self; 30] = [
+   pub const ALL: [Self; 31] = [
       Self::Id,
       Self::Error,
       Self::Method,
@@ -152,6 +162,7 @@ impl Field {
       Self::Handle,
       Self::Handles,
       Self::Name,
+      Self::Size,
       Self::Denied,
       Self::Delay,
       Self::Dark,
@@ -187,6 +198,7 @@ impl Field {
          Self::Handle => "handle",
          Self::Handles => "handles",
          Self::Name => "name",
+         Self::Size => "size",
          Self::Denied => "denied",
          Self::Delay => "delay",
          Self::Dark => "dark",
@@ -210,15 +222,17 @@ impl Field {
 #[derive(Clone, Copy)]
 pub enum Module {
    Haptics,
+   MediaPicker,
 }
 
 impl Module {
-   pub const ALL: [Self; 1] = [Self::Haptics];
+   pub const ALL: [Self; 2] = [Self::Haptics, Self::MediaPicker];
 
    #[must_use]
    pub const fn name(self) -> &'static str {
       match self {
          Self::Haptics => "Haptics",
+         Self::MediaPicker => "MediaPicker",
       }
    }
 }

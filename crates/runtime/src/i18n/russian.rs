@@ -27,6 +27,14 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Custom image" => "Своё изображение",
       "Choose image" => "Выбрать изображение",
       "Use Discord's icon" => "Вернуть значок Discord",
+      "The installed APK could not be read." => "Не удалось прочитать установленный APK.",
+      "This Discord is signed with another key, so pick the icon in the app that patched it." =>
+         "Эта версия Discord подписана другим ключом. Выберите значок в приложении, в котором \
+          вы применили патч.",
+      "Discord is installed from split APKs. Patch it into one APK on the site to change its \
+       icon here." =>
+         "Discord установлен из нескольких APK. Чтобы менять значок здесь, соберите на сайте \
+          один APK с патчем.",
       "Installed Discord" => "Установленная версия Discord",
       "Changing the icon, Android's installer opens when it is ready." => "Меняем значок. Затем откроется установщик Android.",
       "Android's installer has it. Tap Update there, then open Discord again." => "В установщике Android нажмите «Обновить», затем снова откройте Discord.",
@@ -386,6 +394,7 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Downloading and installing plugin..." => "Загрузка и установка плагина…",
       "Save" => "Сохранить",
       "Send" => "Отправить",
+      "Add" => "Добавить",
 
       // Themes
       "Custom Color" => "Свой цвет",
@@ -513,10 +522,13 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Discord API reads" => "Чтение через API Discord",
       "Discord API writes" => "Запись через API Discord",
       "Web requests" => "Веб-запросы",
+      "Open links" => "Открытие ссылок",
       "Plugin database" => "База данных плагина",
       "Save files" => "Сохранение файлов",
+      "Pick files" => "Выбор файлов",
       "Messages" => "Сообщения",
       "Global shortcuts" => "Глобальные сочетания клавиш",
+      "Inter-plugin communication" => "Взаимодействие плагинов",
       "Hooks" => "Перехватчики",
       "Native code" => "Нативный код",
       "every event and the message cache" => "все события и кеш сообщений",
@@ -527,11 +539,13 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "read anything as you" => "чтение любых данных от вашего имени",
       "change anything as you" => "изменение любых данных от вашего имени",
       "any host" => "любой сервер",
+      "any website or app" => "любой сайт или приложение",
       "read and write its own SQLite database" => "чтение и изменение своей базы данных SQLite",
-      "write new files in Sunbird's exports folder" =>
-         "создание файлов в папке экспорта Sunbird",
+      "save new files on your device" => "сохранение новых файлов на устройстве",
+      "read files you choose on a phone" => "чтение файлов, которые вы выберете на телефоне",
       "read and rewrite" => "чтение и изменение",
       "keys pressed in any app" => "нажатия клавиш в любом приложении",
+      "exchange data with other plugins" => "обмен данными с другими плагинами",
       "full access" => "полный доступ",
       "runs its own code, unchecked" => "выполнение собственного кода без проверки",
       "Plugin" => "Плагин",
@@ -602,9 +616,21 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Signed by Discord" => "Подписано Discord",
       "New loader, and {}" => "Новый загрузчик и {}",
       "Or get the full download from the site" => "Или скачайте полную версию с сайта",
-      "Patch a new IPA on the site and install it over this one" =>
-         "Примените патч к новому IPA на сайте и установите его поверх текущей версии",
+      "To update, {}" => "Чтобы обновить приложение, {}",
+      "No Sunbird loader is available for x86_64." => "Для x86_64 нет загрузчика Sunbird.",
+      "Signed with another key, so this update cannot replace Discord." =>
+         "Discord подписан другим ключом. Установить это обновление поверх него нельзя.",
+      "Could not verify the APK's signer, so this update cannot replace Discord." =>
+         "Не удалось проверить, кем подписан APK. Установить обновление поверх Discord нельзя.",
       "Choose a .js or .wasm file" => "Выберите файл .js или .wasm",
+      "Choose a file?" => "Выбрать файл?",
+      "Choose file" => "Выбрать файл",
+      "{} can read the entire file you choose, including its name." =>
+         "Плагин {} сможет прочитать весь выбранный файл и узнать его имя.",
+      "Save to Downloads?" => "Сохранить в «Загрузки»?",
+      "{} wants to save {} in Downloads. Other apps with access to this folder can read this copy." =>
+         "Плагин {} хочет сохранить файл {} в «Загрузки». Другие приложения с доступом к этой \
+          папке смогут прочитать копию файла.",
       "Language pack ({})" => "Языковой пакет ({})",
 
       // The loader's own update
@@ -615,6 +641,7 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Opening Android's installer..." => "Открываем установщик Android…",
       "Self-update failed: {}" => "Не удалось обновить Sunbird: {}",
       "Signed with another key, {}" => "Подписано другим ключом, {}",
+      "Could not verify the APK's signer, {}" => "Не удалось проверить, кем подписан APK; {}",
       "Download failed: {}" => "Ошибка загрузки: {}",
       "Downloaded loader is invalid" => "Загружен некорректный файл загрузчика",
       "Downloaded loader is invalid: {}" => "Загружен некорректный файл загрузчика: {}",
@@ -644,6 +671,8 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "{}, checked for Sunbird. Tap to update" =>
          "Версия {} проверена с Sunbird. Нажмите, чтобы обновить",
       "Couldn't switch channels: {}" => "Не удалось сменить канал: {}",
+      "this install cannot switch update channels in-app" =>
+         "в этой версии нельзя менять канал обновлений из приложения",
       "The file picker failed: {}" => "Не удалось выбрать файл: {}",
       "Uninstall failed: {}" => "Ошибка удаления: {}",
       "Uninstalled {}" => "Удалено: {}",
@@ -686,7 +715,10 @@ pub(super) fn russian(english: &str) -> Option<&'static str> {
       "Added repository {}." => "Добавлен репозиторий {}.",
       "Removed repository {}." => "Удалён репозиторий {}.",
       "From Sunbird" => "От Sunbird",
-      "Hide installed plugins" => "Скрыть установленные плагины",
+      "Filter plugins" => "Фильтр плагинов",
+      "Not Installed" => "Не установлены",
+      "No enabled plugins" => "Нет включённых плагинов",
+      "No disabled plugins" => "Нет отключённых плагинов",
       "Every listed plugin is installed" => "Все плагины из списка уже установлены",
       "From a URL" => "По ссылке",
       "From a file" => "Из файла",

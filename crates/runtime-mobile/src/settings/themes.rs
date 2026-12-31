@@ -82,7 +82,7 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
       let subtitle = theme
          .description
          .clone()
-         .or_else(|| theme.author.as_ref().map(|author| i18n::args("By {}", &[&author])));
+         .or_else(|| theme.author.as_ref().map(|author| i18n::args("By {}", &[author])));
       let row = switch_row(
          Some(ICON_THEMES),
          &theme.name,

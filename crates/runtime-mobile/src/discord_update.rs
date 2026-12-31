@@ -272,12 +272,20 @@ fn newer() -> Result<Option<Build>, String> {
 
 fn can_replace() -> Result<(), String> {
    if cfg!(target_arch = "x86_64") {
-      return Err("No Sunbird loader is available for x86_64.".to_owned());
+      return Err(i18n::t("No Sunbird loader is available for x86_64.").to_owned());
    }
-   if !crate::loader::sunbird_signed() {
-      return Err("Signed with another key, so this update cannot replace Discord.".to_owned());
+   match crate::loader::signer() {
+      crate::loader::Signer::Sunbird => Ok(()),
+      crate::loader::Signer::Other => {
+         Err(i18n::t("Signed with another key, so this update cannot replace Discord.").to_owned())
+      },
+      crate::loader::Signer::Unknown => {
+         Err(i18n::t(
+            "Could not verify the APK's signer, so this update cannot replace Discord.",
+         )
+         .to_owned())
+      },
    }
-   Ok(())
 }
 
 fn checked_build() -> Result<Option<Build>, String> {

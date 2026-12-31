@@ -513,6 +513,7 @@ fn spanish(english: &str) -> Option<&'static str> {
          "Descargando e instalando el complemento...",
       "Save" => "Guardar",
       "Send" => "Enviar",
+      "Add" => "Añadir",
 
       // Themes
       "Custom Color" => "Color personalizado",
@@ -666,6 +667,14 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Custom image" => "Imagen personalizada",
       "Choose image" => "Elegir imagen",
       "Use Discord's icon" => "Usar el icono de Discord",
+      "The installed APK could not be read." => "No se pudo leer el APK instalado.",
+      "This Discord is signed with another key, so pick the icon in the app that patched it." =>
+         "Esta versión de Discord está firmada con otra clave. Elige el icono en la app que la \
+          parcheó.",
+      "Discord is installed from split APKs. Patch it into one APK on the site to change its \
+       icon here." =>
+         "Discord se instaló a partir de varios APK. Para cambiar el icono aquí, usa el sitio \
+          para crear un solo APK con el parche.",
       "Installed Discord" => "Versión instalada de Discord",
       "Changing the icon, Android's installer opens when it is ready." =>
          "Cambiando el icono. El instalador de Android se abrirá cuando esté listo.",
@@ -691,10 +700,13 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Discord API reads" => "Lecturas de la API de Discord",
       "Discord API writes" => "Escrituras de la API de Discord",
       "Web requests" => "Solicitudes web",
+      "Open links" => "Abrir enlaces",
       "Plugin database" => "Base de datos del complemento",
       "Save files" => "Guardar archivos",
+      "Pick files" => "Elegir archivos",
       "Messages" => "Mensajes",
       "Global shortcuts" => "Atajos de teclado globales",
+      "Inter-plugin communication" => "Comunicación entre complementos",
       "Hooks" => "Hooks",
       "Native code" => "Código nativo",
       "every event and the message cache" => "todos los eventos y la caché de mensajes",
@@ -704,12 +716,14 @@ fn spanish(english: &str) -> Option<&'static str> {
       "read anything as you" => "leer cualquier cosa como tú",
       "change anything as you" => "cambiar cualquier cosa como tú",
       "any host" => "cualquier host",
+      "any website or app" => "cualquier sitio web o aplicación",
       "read and write its own SQLite database" =>
          "leer y escribir en su propia base de datos SQLite",
-      "write new files in Sunbird's exports folder" =>
-         "crear archivos en la carpeta de exportaciones de Sunbird",
+      "save new files on your device" => "guardar archivos nuevos en tu dispositivo",
+      "read files you choose on a phone" => "leer los archivos que elijas en el teléfono",
       "read and rewrite" => "leer y reescribir",
       "keys pressed in any app" => "teclas pulsadas en cualquier aplicación",
+      "exchange data with other plugins" => "intercambiar datos con otros complementos",
       "full access" => "acceso total",
       "runs its own code, unchecked" => "ejecuta su propio código sin control",
       "Plugin" => "Complemento",
@@ -781,9 +795,22 @@ fn spanish(english: &str) -> Option<&'static str> {
       "New loader, and {}" => "Cargador nuevo y {}",
       "Or get the full download from the site" =>
          "O descarga el paquete completo desde el sitio",
-      "Patch a new IPA on the site and install it over this one" =>
-         "Parchea una IPA nueva en el sitio e instálala sobre esta",
+      "To update, {}" => "Para actualizar, {}",
+      "No Sunbird loader is available for x86_64." =>
+         "No hay un cargador de Sunbird disponible para x86_64.",
+      "Signed with another key, so this update cannot replace Discord." =>
+         "Discord está firmado con otra clave y esta actualización no puede reemplazarlo.",
+      "Could not verify the APK's signer, so this update cannot replace Discord." =>
+         "No se pudo verificar quién firmó el APK. Esta actualización no puede reemplazar Discord.",
       "Choose a .js or .wasm file" => "Elige un archivo .js o .wasm",
+      "Choose a file?" => "¿Elegir un archivo?",
+      "Choose file" => "Elegir archivo",
+      "{} can read the entire file you choose, including its name." =>
+         "{} puede leer todo el archivo que elijas, incluido su nombre.",
+      "Save to Downloads?" => "¿Guardar en Descargas?",
+      "{} wants to save {} in Downloads. Other apps with access to this folder can read this copy." =>
+         "{} quiere guardar {} en Descargas. Otras apps con acceso a esta carpeta pueden leer \
+          esta copia.",
       "Language pack ({})" => "Paquete de idioma ({})",
 
       // The loader's own update
@@ -794,6 +821,8 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Opening Android's installer..." => "Abriendo el instalador de Android...",
       "Self-update failed: {}" => "Error en la autoactualización: {}",
       "Signed with another key, {}" => "Firmado con otra clave, {}",
+      "Could not verify the APK's signer, {}" =>
+         "No se pudo verificar quién firmó el APK; {}",
       "Download failed: {}" => "Error de descarga: {}",
       "Downloaded loader is invalid" => "El cargador descargado no es válido",
       "Downloaded loader is invalid: {}" =>
@@ -826,6 +855,8 @@ fn spanish(english: &str) -> Option<&'static str> {
       "{}, checked for Sunbird. Tap to update" =>
          "{}, comprobado para Sunbird. Toca para actualizar",
       "Couldn't switch channels: {}" => "No se pudo cambiar de canal: {}",
+      "this install cannot switch update channels in-app" =>
+         "esta instalación no permite cambiar el canal de actualizaciones desde la app",
       "The file picker failed: {}" => "El selector de archivos falló: {}",
       "Uninstall failed: {}" => "Error al desinstalar: {}",
       "Uninstalled {}" => "Se desinstaló {}",
@@ -873,7 +904,10 @@ fn spanish(english: &str) -> Option<&'static str> {
       "Added repository {}." => "Repositorio {} añadido.",
       "Removed repository {}." => "Repositorio {} eliminado.",
       "From Sunbird" => "Desde Sunbird",
-      "Hide installed plugins" => "Ocultar complementos instalados",
+      "Filter plugins" => "Filtrar complementos",
+      "Not Installed" => "No instalados",
+      "No enabled plugins" => "No hay complementos activados",
+      "No disabled plugins" => "No hay complementos desactivados",
       "Every listed plugin is installed" =>
          "Todos los complementos de la lista están instalados",
       "From a URL" => "Desde una URL",
@@ -949,6 +983,23 @@ mod tests {
          assert_eq!(translate(language, "Unlisted {}"), "Unlisted {}");
       }
       assert_eq!(translate(Language::Russian, "Language"), "Язык");
+   }
+
+   #[test]
+   fn plugin_permissions_have_localized_labels_and_summaries() {
+      use crate::permissions::Permission;
+
+      for permission in [
+         Permission::Links,
+         Permission::Files,
+         Permission::FilePicker,
+         Permission::Ipc,
+      ] {
+         for key in [permission.label(), permission.summary()] {
+            assert!(super::spanish(key).is_some(), "{key}");
+            assert!(super::russian::russian(key).is_some(), "{key}");
+         }
+      }
    }
 
    #[test]

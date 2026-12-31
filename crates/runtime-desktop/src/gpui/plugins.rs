@@ -53,14 +53,14 @@ pub(super) fn render_tab(
       PluginFilter::Disabled,
    ];
    let dropdown = super::page::Dropdown {
-      label:   ui.filter.label(),
+      label:   i18n::t(ui.filter.label()),
       open:    ui.open_filter == Some(FilterMenu::Plugins),
       toggle:  Action::ToggleFilterMenu,
       options: FILTERS
          .into_iter()
          .map(|filter| {
             (
-               filter.label(),
+               i18n::t(filter.label()),
                filter == ui.filter,
                Action::SetFilter(filter),
             )

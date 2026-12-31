@@ -29,7 +29,10 @@ use phoenix_runtime::{
    i18n,
    language,
    DecorationHit,
-   plugin_list::matches_query,
+   plugin_list::{
+      PluginFilter,
+      matches_query,
+   },
    update::{
       self,
       Listed,
@@ -609,13 +612,6 @@ pub fn select_tab(tab: Tab) {
    UI_STATE.lock().unwrap_or_else(PoisonError::into_inner).tab = tab;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PluginFilter {
-   All,
-   Enabled,
-   Disabled,
-}
-
 /// The open plugin or catalog filter dropdown. Only one opens at a time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FilterMenu {
@@ -1078,6 +1074,7 @@ fn open_add_repository() {
          "Plugin repository: an https:// index URL or a GitHub owner/repo",
       )
       .to_owned(),
+      submit:    "Add",
       on_submit: Arc::new(confirm_repository),
    });
 }
@@ -3314,24 +3311,6 @@ pub fn render_sunbird_page(
    let plugins = phoenix_runtime::plugins();
    page::render(&b, &ui, &plugins, sret, window, app);
    true
-}
-
-impl PluginFilter {
-   fn label(self) -> &'static str {
-      match self {
-         Self::All => i18n::t("Show All"),
-         Self::Enabled => i18n::t("Show Enabled"),
-         Self::Disabled => i18n::t("Show Disabled"),
-      }
-   }
-
-   const fn keeps(self, plugin: &phoenix_runtime::PluginInfo) -> bool {
-      match self {
-         Self::All => true,
-         Self::Enabled => plugin.state.is_on(),
-         Self::Disabled => !plugin.state.is_on(),
-      }
-   }
 }
 
 impl CatalogGroup {
